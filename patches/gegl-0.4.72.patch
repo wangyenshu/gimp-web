@@ -1,0 +1,788 @@
+diff --git a/gegl/buffer/gegl-buffer-swap.c b/gegl/buffer/gegl-buffer-swap.c
+index 10fe3ef..1332385 100644
+--- a/gegl/buffer/gegl-buffer-swap.c
++++ b/gegl/buffer/gegl-buffer-swap.c
+@@ -60,7 +60,9 @@
+ 
+ /*  local function prototypes  */
+ 
+-static void       gegl_buffer_swap_notify_swap    (GeglBufferConfig *config);
++static void       gegl_buffer_swap_notify_swap    (GeglBufferConfig *config,
++                                                   gpointer          unused1,
++                                                   gpointer          unused2);
+ 
+ static void       gegl_buffer_swap_clean_dir      (void);
+ static gboolean   gegl_buffer_swap_pid_is_running (gint              pid);
+@@ -85,7 +87,7 @@ gegl_buffer_swap_init (void)
+                     G_CALLBACK (gegl_buffer_swap_notify_swap),
+                     NULL);
+ 
+-  gegl_buffer_swap_notify_swap (gegl_buffer_config ());
++  gegl_buffer_swap_notify_swap (gegl_buffer_config (), NULL, NULL);
+ }
+ 
+ void
+@@ -204,7 +206,9 @@ gegl_buffer_swap_has_file (const gchar *path)
+ /*  private functions  */
+ 
+ static void
+-gegl_buffer_swap_notify_swap (GeglBufferConfig *config)
++gegl_buffer_swap_notify_swap (GeglBufferConfig *config,
++                              gpointer          unused1,
++                              gpointer          unused2)
+ {
+   gchar *dir = config->swap;
+ 
+diff --git a/gegl/buffer/gegl-buffer.c b/gegl/buffer/gegl-buffer.c
+index b5155f7..71f5784 100644
+--- a/gegl/buffer/gegl-buffer.c
++++ b/gegl/buffer/gegl-buffer.c
+@@ -545,6 +545,12 @@ gegl_buffer_constructor (GType                  type,
+           else
+             use_ram = TRUE;
+ 
++#ifdef __EMSCRIPTEN__
++          /* The "disk" is memory too, and the swap backend needs a thread. */
++          if (! buffer->path)
++            use_ram = TRUE;
++#endif
++
+           if (use_ram == TRUE)
+             {
+               backend = g_object_new (GEGL_TYPE_TILE_BACKEND_RAM,
+diff --git a/gegl/gegl-op.h b/gegl/gegl-op.h
+index 3171948..800b8df 100644
+--- a/gegl/gegl-op.h
++++ b/gegl/gegl-op.h
+@@ -86,12 +86,20 @@ static void     type_name##_init              (TypeName        *self);  \
+ static void     gegl_op_class_init            (TypeName##Class *klass); \
+ static void     type_name##_class_finalize    (TypeName##Class *klass); \
+ static GType    type_name##_type_id = 0;                                \
+-static void     type_name##_class_chant_intern_init (gpointer klass)    \
++static void     type_name##_class_chant_intern_init (gpointer klass, gpointer data) \
+   {                                                                     \
+     gegl_op_parent_class = g_type_class_peek_parent (klass);            \
+     gegl_op_class_intern_init (klass);                                  \
+     gegl_op_class_init ((TypeName##Class*) klass);                      \
+   }                                                                     \
++static void     type_name##_class_intern_finalize (gpointer klass, gpointer data) \
++  {                                                                     \
++    type_name##_class_finalize ((TypeName##Class*) klass);              \
++  }                                                                     \
++static void     type_name##_instance_intern_init (GTypeInstance *instance, gpointer klass) \
++  {                                                                     \
++    type_name##_init ((TypeName*) instance);                            \
++  }                                                                     \
+ GType                                                            \
+ type_name##_get_type (void)                                             \
+   {                                                                     \
+@@ -105,12 +113,12 @@ type_name##_register_type (GTypeModule *type_module)                    \
+       sizeof (TypeName##Class),                                         \
+       (GBaseInitFunc) NULL,                                             \
+       (GBaseFinalizeFunc) NULL,                                         \
+-      (GClassInitFunc) type_name##_class_chant_intern_init,             \
+-      (GClassFinalizeFunc) type_name##_class_finalize,                  \
++      type_name##_class_chant_intern_init,                              \
++      type_name##_class_intern_finalize,                                \
+       NULL,   /* class_data */                                          \
+       sizeof (TypeName),                                                \
+       0,      /* n_preallocs */                                         \
+-      (GInstanceInitFunc) type_name##_init,                             \
++      type_name##_instance_intern_init,                                 \
+       NULL    /* value_table */                                         \
+     };                                                                  \
+                                                                         \
+diff --git a/gegl/gegl-parallel.c b/gegl/gegl-parallel.c
+index 8896929..76852ca 100644
+--- a/gegl/gegl-parallel.c
++++ b/gegl/gegl-parallel.c
+@@ -55,7 +55,9 @@ typedef struct
+ 
+ /*  local function prototypes  */
+ 
+-static void          gegl_parallel_notify_threads                   (GeglConfig                   *config);
++static void          gegl_parallel_notify_threads                   (GeglConfig                   *config,
++                                                                     gpointer                      unused1,
++                                                                     gpointer                      unused2);
+ 
+ static void          gegl_parallel_set_n_threads                    (gint                          n_threads,
+                                                                      gboolean                      finish_tasks);
+@@ -89,7 +91,7 @@ gegl_parallel_init (void)
+                     G_CALLBACK (gegl_parallel_notify_threads),
+                     NULL);
+ 
+-  gegl_parallel_notify_threads (gegl_config ());
++  gegl_parallel_notify_threads (gegl_config (), NULL, NULL);
+ }
+ 
+ void
+@@ -400,7 +402,9 @@ gegl_parallel_get_n_active_worker_threads (void)
+ 
+ 
+ static void
+-gegl_parallel_notify_threads (GeglConfig *config)
++gegl_parallel_notify_threads (GeglConfig *config,
++                              gpointer    unused1,
++                              gpointer    unused2)
+ {
+   gint n_threads;
+ 
+diff --git a/gegl/graph/gegl-node-output-visitable.c b/gegl/graph/gegl-node-output-visitable.c
+index 21dd26d..1e888ea 100644
+--- a/gegl/graph/gegl-node-output-visitable.c
++++ b/gegl/graph/gegl-node-output-visitable.c
+@@ -33,8 +33,7 @@
+ 
+ static void       gegl_node_output_visitable_class_init           (GeglNodeOutputVisitableClass *klass);
+ static void       gegl_node_output_visitable_init                 (GeglNodeOutputVisitable      *self);
+-static void       gegl_node_output_visitable_visitable_iface_init (gpointer                      ginterface,
+-                                                                   gpointer                      interface_data);
++static void       gegl_node_output_visitable_visitable_iface_init (gpointer                      ginterface);
+ static gboolean   gegl_node_output_visitable_visitable_accept     (GeglVisitable                *visitable,
+                                                                    GeglVisitor                  *visitor);
+ static GSList   * gegl_node_output_visitable_visitable_depends_on (GeglVisitable                *visitable);
+@@ -57,8 +56,7 @@ gegl_node_output_visitable_init (GeglNodeOutputVisitable *self)
+ }
+ 
+ static void
+-gegl_node_output_visitable_visitable_iface_init (gpointer ginterface,
+-                                                 gpointer interface_data)
++gegl_node_output_visitable_visitable_iface_init (gpointer ginterface)
+ {
+   GeglVisitableClass *visitable_class = ginterface;
+ 
+diff --git a/gegl/graph/gegl-node.c b/gegl/graph/gegl-node.c
+index c28619d..1c4f923 100644
+--- a/gegl/graph/gegl-node.c
++++ b/gegl/graph/gegl-node.c
+@@ -103,8 +103,7 @@ static gboolean        gegl_node_pads_exist               (GeglNode      *sink,
+                                                            const gchar   *source_pad_name);
+ static GeglConnection *gegl_node_find_connection          (GeglNode      *sink,
+                                                            GeglPad       *sink_pad);
+-static void            gegl_node_visitable_iface_init     (gpointer       ginterface,
+-                                                           gpointer       interface_data);
++static void            gegl_node_visitable_iface_init     (gpointer       ginterface);
+ static gboolean        gegl_node_visitable_accept         (GeglVisitable *visitable,
+                                                            GeglVisitor   *visitor);
+ static GSList*         gegl_node_visitable_depends_on     (GeglVisitable *visitable);
+@@ -246,8 +245,7 @@ gegl_node_init (GeglNode *self)
+ }
+ 
+ static void
+-gegl_node_visitable_iface_init (gpointer ginterface,
+-                                gpointer interface_data)
++gegl_node_visitable_iface_init (gpointer ginterface)
+ {
+   GeglVisitableClass *visitable_class = ginterface;
+ 
+@@ -1452,6 +1450,14 @@ gegl_node_property_changed (GObject    *gobject,
+     g_object_notify_by_pspec (G_OBJECT (self), arg1);
+ }
+ 
++static void
++gegl_node_invalidate_have_rect_cb (GObject *gobject,
++                                   gpointer foo,
++                                   gpointer user_data)
++{
++  gegl_node_invalidate_have_rect (gobject, foo, user_data);
++}
++
+ static void
+ gegl_node_set_operation_object (GeglNode      *self,
+                                 GeglOperation *operation)
+@@ -1512,7 +1518,7 @@ gegl_node_set_operation_object (GeglNode      *self,
+       g_free (consumer_names);
+     }
+ 
+-  g_signal_connect (G_OBJECT (operation), "notify", G_CALLBACK (gegl_node_invalidate_have_rect), self);
++  g_signal_connect (G_OBJECT (operation), "notify", G_CALLBACK (gegl_node_invalidate_have_rect_cb), self);
+   g_signal_connect (G_OBJECT (operation), "notify", G_CALLBACK (gegl_node_property_changed), self);
+ 
+   gegl_node_update_debug_name (self);
+@@ -2104,6 +2110,14 @@ gegl_node_use_cache (GeglNode *node)
+   g_return_val_if_reached (FALSE);
+ }
+ 
++static void
++gegl_node_emit_computed_cb (GeglNode *node,
++                            const GeglRectangle *rect,
++                            gpointer unused)
++{
++  gegl_node_emit_computed (node, rect);
++}
++
+ GeglCache *
+ gegl_node_get_cache (GeglNode *node)
+ {
+@@ -2153,7 +2167,7 @@ gegl_node_get_cache (GeglNode *node)
+       gegl_buffer_set_extent (GEGL_BUFFER (cache), &node->have_rect);
+ 
+       g_signal_connect_swapped (G_OBJECT (cache), "computed",
+-                                (GCallback) gegl_node_emit_computed,
++                                (GCallback) gegl_node_emit_computed_cb,
+                                 node);
+       node->cache = cache;
+     }
+@@ -2391,7 +2405,7 @@ gegl_node_get_pad_proxy (GeglNode    *node,
+       if (!is_graph_input)
+         {
+           g_signal_connect_object (G_OBJECT (nop), "computed",
+-                                   G_CALLBACK (gegl_node_emit_computed), node,
++                                   G_CALLBACK (gegl_node_emit_computed_cb), node,
+                                    G_CONNECT_SWAPPED);
+           g_signal_connect_object (G_OBJECT (nop), "invalidated",
+                                    G_CALLBACK (graph_source_invalidated), node,
+diff --git a/gegl/graph/gegl-pad.c b/gegl/graph/gegl-pad.c
+index 18cf624..3e48980 100644
+--- a/gegl/graph/gegl-pad.c
++++ b/gegl/graph/gegl-pad.c
+@@ -34,8 +34,7 @@
+ static void       gegl_pad_class_init      (GeglPadClass  *klass);
+ static void       gegl_pad_init            (GeglPad       *self);
+ static void       finalize                 (GObject       *gobject);
+-static void       visitable_init           (gpointer       ginterface,
+-                                            gpointer       interface_data);
++static void       visitable_init           (gpointer       ginterface);
+ static gboolean   visitable_accept         (GeglVisitable *visitable,
+                                             GeglVisitor   *visitor);
+ static GSList   * visitable_depends_on     (GeglVisitable *visitable);
+@@ -70,8 +69,7 @@ notify_unref_spec (gpointer ptr)
+ }
+ 
+ static void
+-visitable_init (gpointer ginterface,
+-                gpointer interface_data)
++visitable_init (gpointer ginterface)
+ {
+   GeglVisitableClass *visitable_class = ginterface;
+ 
+diff --git a/gegl/opencl/gegl-cl-init.c b/gegl/opencl/gegl-cl-init.c
+index 10113de..3424d19 100644
+--- a/gegl/opencl/gegl-cl-init.c
++++ b/gegl/opencl/gegl-cl-init.c
+@@ -709,6 +709,20 @@ gegl_cl_init_load_device_info (cl_platform_id platform,
+   return TRUE;
+ }
+ 
++static void
++cl_cache_flush (GeglBuffer          *buffer,
++                const GeglRectangle *roi)
++{
++  gegl_buffer_cl_cache_flush (buffer, roi);
++}
++
++static void
++cl_tile_handler_cache_flush (void                *cache,
++                             const GeglRectangle *roi)
++{
++  gegl_buffer_cl_cache_flush2 (cache, roi);
++}
++
+ static gboolean
+ gegl_cl_init_common (cl_device_type requested_device_type)
+ {
+@@ -788,9 +802,9 @@ gegl_cl_init_common (cl_device_type requested_device_type)
+       _gegl_cl_is_accelerated = TRUE;
+ 
+   {
+-    gegl_buffer_ext_flush = (void*)gegl_buffer_cl_cache_flush;
+-    gegl_buffer_ext_invalidate = (void*)gegl_buffer_cl_cache_invalidate;
+-    gegl_tile_handler_cache_ext_flush = (void*)gegl_buffer_cl_cache_flush2;
++    gegl_buffer_ext_flush = cl_cache_flush;
++    gegl_buffer_ext_invalidate = gegl_buffer_cl_cache_invalidate;
++    gegl_tile_handler_cache_ext_flush = cl_tile_handler_cache_flush;
+   }
+ 
+   return TRUE;
+diff --git a/gegl/operation/gegl-operation-meta.c b/gegl/operation/gegl-operation-meta.c
+index b2d891e..7c241ed 100644
+--- a/gegl/operation/gegl-operation-meta.c
++++ b/gegl/operation/gegl-operation-meta.c
+@@ -39,7 +39,9 @@ gegl_operation_meta_class_init (GeglOperationMetaClass *klass)
+ }
+ #include <stdio.h>
+ static void
+-gegl_operation_meta_property_notify (GeglOperation *self)
++gegl_operation_meta_property_notify (GeglOperation *self,
++                                     gpointer       unused1,
++                                     gpointer       unused2)
+ {
+   GeglOperationMetaClass *klass = GEGL_OPERATION_META_GET_CLASS (self);
+   if (_gegl_operation_is_attached (self) &&
+diff --git a/gegl/process/gegl-eval-manager.c b/gegl/process/gegl-eval-manager.c
+index 6934ced..e6b2a01 100644
+--- a/gegl/process/gegl-eval-manager.c
++++ b/gegl/process/gegl-eval-manager.c
+@@ -131,6 +131,14 @@ gegl_eval_manager_apply (GeglEvalManager     *self,
+   return object;
+ }
+ 
++static void
++gegl_eval_manager_change_notification_cb (GObject *gobject,
++                                          const GeglRectangle *rect,
++                                          gpointer user_data)
++{
++  gegl_eval_manager_change_notification (gobject, rect, user_data);
++}
++
+ GeglEvalManager * gegl_eval_manager_new     (GeglNode    *node,
+                                              const gchar *pad_name)
+ {
+@@ -147,7 +155,7 @@ GeglEvalManager * gegl_eval_manager_new     (GeglNode    *node,
+     self->pad_name = g_strdup ("output");
+ 
+   g_signal_connect (G_OBJECT (self->node), "invalidated",
+-                    G_CALLBACK (gegl_eval_manager_change_notification),
++                    G_CALLBACK (gegl_eval_manager_change_notification_cb),
+                     self);
+   return self;
+ }
+diff --git a/gegl/property-types/gegl-paramspecs.c b/gegl/property-types/gegl-paramspecs.c
+index f9c2f82..7980933 100644
+--- a/gegl/property-types/gegl-paramspecs.c
++++ b/gegl/property-types/gegl-paramspecs.c
+@@ -32,8 +32,10 @@
+ #include "gegl-curve.h"
+ #include "gegl-path.h"
+ 
+-static void       gegl_param_double_class_init (GParamSpecClass *klass);
+-static void       gegl_param_double_init       (GParamSpec      *pspec);
++static void       gegl_param_double_class_init (GParamSpecClass *klass,
++                                                gpointer         unused);
++static void       gegl_param_double_init       (GParamSpec      *pspec,
++                                                gpointer         unused);
+ 
+ GType
+ gegl_param_double_get_type (void)
+@@ -60,13 +62,13 @@ gegl_param_double_get_type (void)
+ }
+ 
+ static void
+-gegl_param_double_class_init (GParamSpecClass *klass)
++gegl_param_double_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_DOUBLE;
+ }
+ 
+ static void
+-gegl_param_double_init (GParamSpec *pspec)
++gegl_param_double_init (GParamSpec *pspec, gpointer unused)
+ {
+   GParamSpecDouble    *dpspec  = G_PARAM_SPEC_DOUBLE (pspec);
+   GeglParamSpecDouble *gdpspec = GEGL_PARAM_SPEC_DOUBLE (pspec);
+@@ -128,8 +130,10 @@ void gegl_param_spec_double_set_digits (GeglParamSpecDouble *pspec,
+ gdouble gegl_param_spec_double_get_step_size (GeglParamSpecDouble *pspec);
+ gdouble gegl_param_spec_double_get_page_size (GeglParamSpecDouble *pspec);
+ 
+-static void       gegl_param_int_class_init (GParamSpecClass *klass);
+-static void       gegl_param_int_init       (GParamSpec      *pspec);
++static void       gegl_param_int_class_init (GParamSpecClass *klass,
++                                             gpointer         unused);
++static void       gegl_param_int_init       (GParamSpec      *pspec,
++                                             gpointer         unused);
+ 
+ GType
+ gegl_param_int_get_type (void)
+@@ -156,13 +160,13 @@ gegl_param_int_get_type (void)
+ }
+ 
+ static void
+-gegl_param_int_class_init (GParamSpecClass *klass)
++gegl_param_int_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_INT;
+ }
+ 
+ static void
+-gegl_param_int_init (GParamSpec *pspec)
++gegl_param_int_init (GParamSpec *pspec, gpointer unused)
+ {
+   GParamSpecInt    *dpspec  = G_PARAM_SPEC_INT (pspec);
+   GeglParamSpecInt *gdpspec = GEGL_PARAM_SPEC_INT (pspec);
+@@ -217,8 +221,9 @@ gegl_param_spec_int_set_steps (GeglParamSpecInt *pspec,
+  * GEGL_TYPE_PARAM_STRING
+  */
+ 
+-static void       gegl_param_string_class_init (GParamSpecClass *klass);
+-static void       gegl_param_string_init (GParamSpec *pspec);
++static void       gegl_param_string_class_init (GParamSpecClass *klass,
++                                                gpointer         unused);
++static void       gegl_param_string_init (GParamSpec *pspec, gpointer unused);
+ static gboolean   gegl_param_string_validate (GParamSpec *pspec,
+                                               GValue     *value);
+ 
+@@ -249,14 +254,14 @@ gegl_param_string_get_type (void)
+ }
+ 
+ static void
+-gegl_param_string_class_init (GParamSpecClass *klass)
++gegl_param_string_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_STRING;
+   klass->value_validate = gegl_param_string_validate;
+ }
+ 
+ static void
+-gegl_param_string_init (GParamSpec *pspec)
++gegl_param_string_init (GParamSpec *pspec, gpointer unused)
+ {
+   GeglParamSpecString *sspec = GEGL_PARAM_SPEC_STRING (pspec);
+ 
+@@ -325,8 +330,10 @@ gegl_param_spec_string (const gchar *name,
+  * GEGL_TYPE_PARAM_FILE_PATH
+  */
+ 
+-static void       gegl_param_file_path_class_init (GParamSpecClass *klass);
+-static void       gegl_param_file_path_init       (GParamSpec *pspec);
++static void       gegl_param_file_path_class_init (GParamSpecClass *klass,
++                                                   gpointer         unused);
++static void       gegl_param_file_path_init       (GParamSpec *pspec,
++                                                   gpointer    unused);
+ static gboolean   gegl_param_file_path_validate   (GParamSpec *pspec,
+                                                    GValue     *value);
+ 
+@@ -357,14 +364,14 @@ gegl_param_file_path_get_type (void)
+ }
+ 
+ static void
+-gegl_param_file_path_class_init (GParamSpecClass *klass)
++gegl_param_file_path_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_STRING;
+   klass->value_validate = gegl_param_file_path_validate;
+ }
+ 
+ static void
+-gegl_param_file_path_init (GParamSpec *pspec)
++gegl_param_file_path_init (GParamSpec *pspec, gpointer unused)
+ {
+   GeglParamSpecFilePath *sspec = GEGL_PARAM_SPEC_FILE_PATH (pspec);
+ 
+@@ -432,8 +439,10 @@ gegl_param_spec_file_path (const gchar *name,
+  * GEGL_TYPE_PARAM_ENUM
+  */
+ 
+-static void       gegl_param_enum_class_init (GParamSpecClass *klass);
+-static void       gegl_param_enum_init       (GParamSpec      *pspec);
++static void       gegl_param_enum_class_init (GParamSpecClass *klass,
++                                              gpointer         unused);
++static void       gegl_param_enum_init       (GParamSpec      *pspec,
++                                              gpointer         unused);
+ static void       gegl_param_enum_finalize   (GParamSpec      *pspec);
+ static gboolean   gegl_param_enum_validate   (GParamSpec      *pspec,
+                                               GValue          *value);
+@@ -465,7 +474,7 @@ gegl_param_enum_get_type (void)
+ }
+ 
+ static void
+-gegl_param_enum_class_init (GParamSpecClass *klass)
++gegl_param_enum_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_ENUM;
+   klass->finalize       = gegl_param_enum_finalize;
+@@ -473,7 +482,7 @@ gegl_param_enum_class_init (GParamSpecClass *klass)
+ }
+ 
+ static void
+-gegl_param_enum_init (GParamSpec *pspec)
++gegl_param_enum_init (GParamSpec *pspec, gpointer unused)
+ {
+   GeglParamSpecEnum *espec = GEGL_PARAM_SPEC_ENUM (pspec);
+ 
+@@ -562,8 +571,10 @@ gegl_param_spec_enum_exclude_value (GeglParamSpecEnum *espec,
+  * GEGL_TYPE_PARAM_SEED
+  */
+ 
+-static void       gegl_param_seed_class_init (GParamSpecClass *klass);
+-static void       gegl_param_seed_init       (GParamSpec      *pspec);
++static void       gegl_param_seed_class_init (GParamSpecClass *klass,
++                                              gpointer         unused);
++static void       gegl_param_seed_init       (GParamSpec      *pspec,
++                                              gpointer         unused);
+ 
+ GType
+ gegl_param_seed_get_type (void)
+@@ -590,13 +601,13 @@ gegl_param_seed_get_type (void)
+ }
+ 
+ static void
+-gegl_param_seed_class_init (GParamSpecClass *klass)
++gegl_param_seed_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type = G_TYPE_UINT;
+ }
+ 
+ static void
+-gegl_param_seed_init (GParamSpec *pspec)
++gegl_param_seed_init (GParamSpec *pspec, gpointer unused)
+ {
+   GeglParamSpecSeed *gdpspec = GEGL_PARAM_SPEC_SEED (pspec);
+ 
+@@ -630,8 +641,10 @@ gegl_param_spec_seed (const gchar *name,
+  * GEGL_TYPE_PARAM_FORMAT
+  */
+ 
+-static void       gegl_param_format_class_init (GParamSpecClass *klass);
+-static void       gegl_param_format_init       (GParamSpec      *pspec);
++static void       gegl_param_format_class_init (GParamSpecClass *klass,
++                                                gpointer         unused);
++static void       gegl_param_format_init       (GParamSpec      *pspec,
++                                                gpointer         unused);
+ 
+ GType
+ gegl_param_format_get_type (void)
+@@ -658,13 +671,13 @@ gegl_param_format_get_type (void)
+ }
+ 
+ static void
+-gegl_param_format_class_init (GParamSpecClass *klass)
++gegl_param_format_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type = G_TYPE_POINTER;
+ }
+ 
+ static void
+-gegl_param_format_init (GParamSpec *pspec)
++gegl_param_format_init (GParamSpec *pspec, gpointer unused)
+ {
+ }
+ 
+@@ -686,8 +699,10 @@ gegl_param_spec_format (const gchar *name,
+  * GEGL_TYPE_PARAM_URI
+  */
+ 
+-static void       gegl_param_uri_class_init (GParamSpecClass *klass);
+-static void       gegl_param_uri_init       (GParamSpec *pspec);
++static void       gegl_param_uri_class_init (GParamSpecClass *klass,
++                                             gpointer         unused);
++static void       gegl_param_uri_init       (GParamSpec *pspec,
++                                             gpointer    unused);
+ static gboolean   gegl_param_uri_validate   (GParamSpec *pspec,
+                                                    GValue     *value);
+ 
+@@ -718,14 +733,14 @@ gegl_param_uri_get_type (void)
+ }
+ 
+ static void
+-gegl_param_uri_class_init (GParamSpecClass *klass)
++gegl_param_uri_class_init (GParamSpecClass *klass, gpointer unused)
+ {
+   klass->value_type     = G_TYPE_STRING;
+   klass->value_validate = gegl_param_uri_validate;
+ }
+ 
+ static void
+-gegl_param_uri_init (GParamSpec *pspec)
++gegl_param_uri_init (GParamSpec *pspec, gpointer unused)
+ {
+   GeglParamSpecUri *sspec = GEGL_PARAM_SPEC_URI (pspec);
+ 
+diff --git a/operations/core/json.c b/operations/core/json.c
+index 3cb9d97..1ca4af7 100644
+--- a/operations/core/json.c
++++ b/operations/core/json.c
+@@ -451,7 +451,7 @@ attach (GeglOperation *operation)
+ }
+ 
+ static void
+-json_op_init (JsonOp *self)
++json_op_init (JsonOp *self, gpointer unused)
+ {
+   self->nodes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+ }
+@@ -514,7 +514,7 @@ json_op_class_init (gpointer klass, gpointer class_data)
+ }
+ 
+ static void
+-json_op_class_finalize (JsonOpClass *self)
++json_op_class_finalize (JsonOpClass *self, gpointer unused)
+ {
+   g_hash_table_unref(self->properties);
+ }
+diff --git a/operations/external/save-pixbuf.c b/operations/external/save-pixbuf.c
+index 8297911..28dcf79 100644
+--- a/operations/external/save-pixbuf.c
++++ b/operations/external/save-pixbuf.c
+@@ -38,6 +38,13 @@ property_object (pixbuf, _("Pixbuf"), GDK_TYPE_PIXBUF)
+ #include "gegl-op.h"
+ #include <gdk-pixbuf/gdk-pixbuf.h>
+ 
++static void
++g_free_cb (gpointer mem,
++           gpointer unused)
++{
++  g_free (mem);
++}
++
+ static gboolean
+ process (GeglOperation       *operation,
+          GeglBuffer          *input,
+@@ -81,7 +88,7 @@ process (GeglOperation       *operation,
+                         bps,
+                         rect->width, rect->height,
+                         stride,
+-                        (GdkPixbufDestroyNotify) g_free, NULL);
++                        (GdkPixbufDestroyNotify) g_free_cb, NULL);
+     props->pixbuf = G_OBJECT(pixbuf);
+   }
+   else {
+diff --git a/operations/transform/module.c b/operations/transform/module.c
+index dbd8b68..dd4f960 100644
+--- a/operations/transform/module.c
++++ b/operations/transform/module.c
+@@ -39,17 +39,17 @@ gegl_module_query (GTypeModule *module)
+   return &modinfo;
+ }
+ 
+-GType gegl_op_border_align_register_type          (GTypeModule *module);
+-GType gegl_op_rotate_register_type                (GTypeModule *module);
+-GType gegl_op_rotate_on_center_register_type      (GTypeModule *module);
+-GType gegl_op_reflect_register_type               (GTypeModule *module);
+-GType gegl_op_reset_origin_register_type          (GTypeModule *module);
+-GType gegl_op_scale_ratio_register_type           (GTypeModule *module);
+-GType gegl_op_scale_size_register_type            (GTypeModule *module);
+-GType gegl_op_scale_size_keepaspect_register_type (GTypeModule *module);
+-GType gegl_op_shear_register_type                 (GTypeModule *module);
+-GType gegl_op_translate_register_type             (GTypeModule *module);
+-GType gegl_op_transform_register_type             (GTypeModule *module);
++void  gegl_op_border_align_register_type          (GTypeModule *module);
++void  gegl_op_rotate_register_type                (GTypeModule *module);
++void  gegl_op_rotate_on_center_register_type      (GTypeModule *module);
++void  gegl_op_reflect_register_type               (GTypeModule *module);
++void  gegl_op_reset_origin_register_type          (GTypeModule *module);
++void  gegl_op_scale_ratio_register_type           (GTypeModule *module);
++void  gegl_op_scale_size_register_type            (GTypeModule *module);
++void  gegl_op_scale_size_keepaspect_register_type (GTypeModule *module);
++void  gegl_op_shear_register_type                 (GTypeModule *module);
++void  gegl_op_translate_register_type             (GTypeModule *module);
++void  gegl_op_transform_register_type             (GTypeModule *module);
+ 
+ #include <stdio.h>
+ 
+@@ -60,17 +60,17 @@ gegl_module_register (GTypeModule *module)
+   transform_module = module;
+ 
+   dummy = op_transform_get_type ();
+-  dummy = gegl_op_border_align_register_type (module);
+-  dummy = gegl_op_scale_ratio_register_type (module);
+-  dummy = gegl_op_scale_size_register_type (module);
+-  dummy = gegl_op_scale_size_keepaspect_register_type (module);
+-  dummy = gegl_op_rotate_register_type (module);
+-  dummy = gegl_op_reflect_register_type (module);
+-  dummy = gegl_op_shear_register_type (module);
+-  dummy = gegl_op_translate_register_type (module);
+-  dummy = gegl_op_transform_register_type (module);
+-  dummy = gegl_op_reset_origin_register_type (module);
+-  dummy = gegl_op_rotate_on_center_register_type (module);
++  gegl_op_border_align_register_type (module);
++  gegl_op_scale_ratio_register_type (module);
++  gegl_op_scale_size_register_type (module);
++  gegl_op_scale_size_keepaspect_register_type (module);
++  gegl_op_rotate_register_type (module);
++  gegl_op_reflect_register_type (module);
++  gegl_op_shear_register_type (module);
++  gegl_op_translate_register_type (module);
++  gegl_op_transform_register_type (module);
++  gegl_op_reset_origin_register_type (module);
++  gegl_op_rotate_on_center_register_type (module);
+ 
+   (void) dummy; /* silence gcc and clang, having it is required to avoid optimizing
+                    away the _get_type calls themselves */
+diff --git a/operations/transform/scale.c b/operations/transform/scale.c
+index 099e43a..aa7435d 100644
+--- a/operations/transform/scale.c
++++ b/operations/transform/scale.c
+@@ -45,12 +45,13 @@ static GeglAbyssPolicy   gegl_scale_get_abyss_policy (OpTransform  *transform);
+ 
+ /* ************************* */
+ 
+-static void              op_scale_init               (OpScale      *self);
++static void              op_scale_init               (OpScale      *self,
++                                                      gpointer      unused);
+ static void              op_scale_class_init         (OpScaleClass *klass);
+ static gpointer          op_scale_parent_class = NULL;
+ 
+ static void
+-op_scale_class_intern_init (gpointer klass)
++op_scale_class_intern_init (gpointer klass, gpointer unused)
+ {
+   op_scale_parent_class = g_type_class_peek_parent (klass);
+   op_scale_class_init ((OpScaleClass *) klass);
+@@ -107,7 +108,7 @@ op_scale_class_init (OpScaleClass *klass)
+ }
+ 
+ static void
+-op_scale_init (OpScale *self)
++op_scale_init (OpScale *self, gpointer unused)
+ {
+ }
+ 
+diff --git a/operations/transform/transform-core.c b/operations/transform/transform-core.c
+index a3b5c66..f079223 100644
+--- a/operations/transform/transform-core.c
++++ b/operations/transform/transform-core.c
+@@ -103,12 +103,13 @@ static void          gegl_transform_create_composite_matrix      (OpTransform
+ 
+ /* ************************* */
+ 
+-static void         op_transform_init                            (OpTransform          *self);
++static void         op_transform_init                            (OpTransform          *self,
++                                                                  gpointer              unused);
+ static void         op_transform_class_init                      (OpTransformClass     *klass);
+ static gpointer     op_transform_parent_class = NULL;
+ 
+ static void
+-op_transform_class_intern_init (gpointer klass)
++op_transform_class_intern_init (gpointer klass, gpointer unused)
+ {
+   op_transform_parent_class = g_type_class_peek_parent (klass);
+   op_transform_class_init ((OpTransformClass *) klass);
+@@ -239,7 +240,7 @@ op_transform_class_init (OpTransformClass *klass)
+ }
+ 
+ static void
+-op_transform_init (OpTransform *self)
++op_transform_init (OpTransform *self, gpointer unused)
+ {
+ }
+ 
+diff --git a/subprojects/poly2tri-c/poly2tri-c/refine/delaunay-terminator.c b/subprojects/poly2tri-c/poly2tri-c/refine/delaunay-terminator.c
+index 1de1fea..b6648fe 100644
+--- a/subprojects/poly2tri-c/poly2tri-c/refine/delaunay-terminator.c
++++ b/subprojects/poly2tri-c/poly2tri-c/refine/delaunay-terminator.c
+@@ -156,7 +156,8 @@ ChooseSplitVertex(P2trEdge *e, P2trVector2 *dst);
+ 
+ 
+ static inline gint
+-vtriangle_quality_compare (P2trVTriangle *t1, P2trVTriangle *t2)
++vtriangle_quality_compare (P2trVTriangle *t1, P2trVTriangle *t2,
++                           gpointer unused)
+ {
+   gdouble a1, a2;
+   P2trTriangle *r1, *r2;
+diff --git a/tests/simple/test-node-connections.c b/tests/simple/test-node-connections.c
+index 309373a..365a04d 100644
+--- a/tests/simple/test-node-connections.c
++++ b/tests/simple/test-node-connections.c
+@@ -24,7 +24,9 @@
+ #include "gegl-plugin.h"
+ 
+ static void
+-already_connected_invalidated (gpointer user_data)
++already_connected_invalidated (gpointer user_data,
++                               gpointer unused1,
++                               gpointer unused2)
+ {
+   gboolean *result = (gboolean *) user_data;
+   *result = FALSE;
+@@ -53,7 +55,9 @@ test_node_already_connected (void)
+ }
+ 
+ static void
+-dont_invalidate_source_invalidated (gpointer user_data)
++dont_invalidate_source_invalidated (gpointer user_data,
++                                    gpointer unused1,
++                                    gpointer unused2)
+ {
+   gboolean *result = (gboolean *) user_data;
+   *result = FALSE;

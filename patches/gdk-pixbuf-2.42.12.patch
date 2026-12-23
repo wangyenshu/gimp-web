@@ -1,0 +1,103 @@
+diff --git a/gdk-pixbuf/gdk-pixbuf.c b/gdk-pixbuf/gdk-pixbuf.c
+index 8bdd650..57c73c4 100644
+--- a/gdk-pixbuf/gdk-pixbuf.c
++++ b/gdk-pixbuf/gdk-pixbuf.c
+@@ -1308,6 +1308,13 @@ gdk_pixbuf_set_option (GdkPixbuf   *pixbuf,
+         return TRUE;
+ }
+ 
++static gchar **
++g_strdupv_cb (gchar **str_array,
++              gpointer unused)
++{
++  return g_strdupv (str_array);
++}
++
+ /**
+  * gdk_pixbuf_copy_options:
+  * @src_pixbuf: the source pixbuf
+@@ -1338,7 +1345,7 @@ gdk_pixbuf_copy_options (GdkPixbuf *src_pixbuf,
+ 
+         options = g_object_dup_qdata (G_OBJECT (src_pixbuf),
+                                       quark,
+-                                      (GDuplicateFunc) g_strdupv,
++                                      (GDuplicateFunc) g_strdupv_cb,
+                                       NULL);
+ 
+         if (options == NULL)
+diff --git a/gdk-pixbuf/gdk-pixdata.c b/gdk-pixbuf/gdk-pixdata.c
+index 6211676..ae2abe2 100644
+--- a/gdk-pixbuf/gdk-pixdata.c
++++ b/gdk-pixbuf/gdk-pixdata.c
+@@ -435,6 +435,13 @@ gdk_pixdata_from_pixbuf (GdkPixdata      *pixdata,
+ 
+ #define RLE_OVERRUN(offset) (rle_buffer_limit == NULL ? FALSE : rle_buffer + (offset) > rle_buffer_limit)
+ 
++static void
++g_free_cb (gpointer mem,
++           gpointer unused)
++{
++  g_free (mem);
++}
++
+ /**
+  * gdk_pixbuf_from_pixdata:
+  * @pixdata: a #GdkPixdata to convert into a `GdkPixbuf`.
+@@ -606,7 +613,7 @@ gdk_pixbuf_from_pixdata (const GdkPixdata *pixdata,
+   return gdk_pixbuf_new_from_data (data, GDK_COLORSPACE_RGB,
+ 				   (pixdata->pixdata_type & GDK_PIXDATA_COLOR_TYPE_MASK) == GDK_PIXDATA_COLOR_TYPE_RGBA,
+ 				   8, pixdata->width, pixdata->height, pixdata->rowstride,
+-				   copy_pixels ? (GdkPixbufDestroyNotify) g_free : NULL, data);
++				   copy_pixels ? (GdkPixbufDestroyNotify) g_free_cb : NULL, data);
+ }
+ 
+ typedef struct {
+diff --git a/gdk-pixbuf/io-icns.c b/gdk-pixbuf/io-icns.c
+index bee669b..e8ec6f0 100644
+--- a/gdk-pixbuf/io-icns.c
++++ b/gdk-pixbuf/io-icns.c
+@@ -245,6 +245,13 @@ uncompress (unsigned size, INOUT guchar ** source, OUT guchar * target, INOUT gs
+   return TRUE;
+ }
+ 
++static void
++g_free_cb (gpointer mem,
++           gpointer unused)
++{
++  g_free (mem);
++}
++
+ static GdkPixbuf *
+ load_icon (unsigned size, IN gpointer data, gsize datalen)
+ {
+@@ -320,7 +327,7 @@ load_icon (unsigned size, IN gpointer data, gsize datalen)
+ 				   size,	/* width */
+ 				   size,	/* height */
+ 				   size * 4,	/* no gap between rows */
+-				   (GdkPixbufDestroyNotify)g_free,	/* free() function */
++				   (GdkPixbufDestroyNotify)g_free_cb,	/* free() function */
+ 				   NULL);	/* param to free() function */
+ 
+ bail:
+diff --git a/gdk-pixbuf/io-ico.c b/gdk-pixbuf/io-ico.c
+index 5d4fa65..9c7b610 100644
+--- a/gdk-pixbuf/io-ico.c
++++ b/gdk-pixbuf/io-ico.c
+@@ -1162,7 +1162,7 @@ fill_entry (IconEntry *icon,
+ }
+ 
+ static void
+-free_entry (IconEntry *icon)
++free_entry (IconEntry *icon, gpointer unused)
+ {
+ 	g_free (icon->colors);
+ 	g_free (icon->and);
+@@ -1344,7 +1344,7 @@ gdk_pixbuf__ico_image_save (FILE          *f,
+ 	}
+ 
+ 	if (!fill_entry (icon, pixbuf, hot_x, hot_y, error)) {
+-		free_entry (icon);
++		free_entry (icon, NULL);
+ 		return FALSE;
+ 	}
+ 

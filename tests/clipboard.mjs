@@ -1,0 +1,11 @@
+import {GW} from './driver.mjs';
+import {open,sleep} from './page.mjs'; let b=await open(), p=b.page;
+await b.browser.defaultBrowserContext().overridePermissions(new URL(p.url()).origin,['clipboard-read','clipboard-write','clipboard-sanitized-write']).catch(e=>console.log(e.message));
+await b.pick(GW+'/port/tests/in.png');
+const sys=()=>p.evaluate(async()=>{ const i=await navigator.clipboard.read(); if(!i.length) return 'empty'; const bl=await i[0].getType('image/png'); const m=await createImageBitmap(bl); return i[0].types+' '+m.width+'x'+m.height; }).catch(e=>e.message);
+await b.key('r'); await b.drag([[330,200],[620,420]]); await sleep(700); await b.shot('r0'); await b.key('Control','c'); await sleep(1500); console.log('system clipboard:', await sys());
+await b.key('Shift','Control','v'); await sleep(2000); console.log(await p.title());
+await p.evaluate(()=>dispatchEvent(new Event('blur'))); await b.key('Shift','Control','v'); await sleep(2500); console.log('after blur, same content:',await p.title()); await b.shot('r1');
+await b.key('t'); await p.mouse.click(400,350); await sleep(600); await p.keyboard.type('Hi '); await sleep(500); await p.evaluate(()=>navigator.clipboard.writeText('pasted text')); await p.evaluate(()=>dispatchEvent(new Event('blur'))); await b.key('Control','v'); await sleep(1200); await b.shot('r2');
+await b.key('Escape'); await b.search('welcome'); await sleep(1200); await b.shot('r3');
+console.log(b.errs()); await b.close();

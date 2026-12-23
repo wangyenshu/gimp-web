@@ -1,0 +1,169 @@
+diff --git a/pango/pango-attributes.c b/pango/pango-attributes.c
+index 8b7ae0b..3448789 100644
+--- a/pango/pango-attributes.c
++++ b/pango/pango-attributes.c
+@@ -1938,6 +1938,13 @@ pango_attr_list_unref (PangoAttrList *list)
+     }
+ }
+ 
++static PangoAttribute *
++pango_attribute_copy_cb (const PangoAttribute *attr,
++                         gpointer unused)
++{
++  return pango_attribute_copy (attr);
++}
++
+ /**
+  * pango_attr_list_copy:
+  * @list: (nullable): a `PangoAttrList`
+@@ -1961,7 +1968,7 @@ pango_attr_list_copy (PangoAttrList *list)
+   if (!list->attributes || list->attributes->len == 0)
+     return new;
+ 
+-  new->attributes = g_ptr_array_copy (list->attributes, (GCopyFunc)pango_attribute_copy, NULL);
++  new->attributes = g_ptr_array_copy (list->attributes, (GCopyFunc)pango_attribute_copy_cb, NULL);
+ 
+   return new;
+ }
+diff --git a/pango/pango-context.c b/pango/pango-context.c
+index 6b5cf7d..84a130a 100644
+--- a/pango/pango-context.c
++++ b/pango/pango-context.c
+@@ -660,6 +660,13 @@ update_metrics_from_items (PangoFontMetrics *metrics,
+   metrics->approximate_char_width /= text_width;
+ }
+ 
++static void
++pango_item_free_cb (PangoItem *item,
++                    gpointer unused)
++{
++  pango_item_free (item);
++}
++
+ /**
+  * pango_context_get_metrics:
+  * @context: a `PangoContext`
+@@ -722,7 +729,7 @@ pango_context_get_metrics (PangoContext               *context,
+ 
+   update_metrics_from_items (metrics, language, sample_str, text_len, items);
+ 
+-  g_list_foreach (items, (GFunc)pango_item_free, NULL);
++  g_list_foreach (items, (GFunc)pango_item_free_cb, NULL);
+   g_list_free (items);
+ 
+   g_object_unref (current_fonts);
+diff --git a/pango/pango-item.c b/pango/pango-item.c
+index 6077988..d58d43a 100644
+--- a/pango/pango-item.c
++++ b/pango/pango-item.c
+@@ -87,6 +87,13 @@ pango_item_copy (PangoItem *item)
+   return result;
+ }
+ 
++static void
++pango_attribute_destroy_cb (PangoAttribute *attr,
++                            gpointer unused)
++{
++  pango_attribute_destroy (attr);
++}
++
+ /**
+  * pango_item_free:
+  * @item: (nullable): a `PangoItem`, may be %NULL
+@@ -101,7 +108,7 @@ pango_item_free (PangoItem *item)
+ 
+   if (item->analysis.extra_attrs)
+     {
+-      g_slist_foreach (item->analysis.extra_attrs, (GFunc)pango_attribute_destroy, NULL);
++      g_slist_foreach (item->analysis.extra_attrs, (GFunc)pango_attribute_destroy_cb, NULL);
+       g_slist_free (item->analysis.extra_attrs);
+     }
+ 
+diff --git a/pango/pango-markup.c b/pango/pango-markup.c
+index 9a3bde5..1170f4d 100644
+--- a/pango/pango-markup.c
++++ b/pango/pango-markup.c
+@@ -190,10 +190,17 @@ scale_factor (int scale_level, double base)
+   return factor;
+ }
+ 
++static void
++pango_attribute_destroy_cb (PangoAttribute *attr,
++                            gpointer unused)
++{
++  pango_attribute_destroy (attr);
++}
++
+ static void
+ open_tag_free (OpenTag *ot)
+ {
+-  g_slist_foreach (ot->attrs, (GFunc) pango_attribute_destroy, NULL);
++  g_slist_foreach (ot->attrs, (GFunc) pango_attribute_destroy_cb, NULL);
+   g_slist_free (ot->attrs);
+   g_slice_free (OpenTag, ot);
+ }
+diff --git a/pango/pangocairo-font.c b/pango/pangocairo-font.c
+index 69afd74..7995f3a 100644
+--- a/pango/pangocairo-font.c
++++ b/pango/pangocairo-font.c
+@@ -1099,7 +1099,7 @@ _pango_cairo_font_private_initialize (PangoCairoFontPrivate      *cf_priv,
+ }
+ 
+ static void
+-free_metrics_info (PangoCairoFontMetricsInfo *info)
++free_metrics_info (PangoCairoFontMetricsInfo *info, gpointer unused)
+ {
+   pango_font_metrics_unref (info->metrics);
+   g_slice_free (PangoCairoFontMetricsInfo, info);
+diff --git a/pango/pangofc-font.c b/pango/pangofc-font.c
+index 6b0b42c..74ee99a 100644
+--- a/pango/pangofc-font.c
++++ b/pango/pangofc-font.c
+@@ -154,7 +154,7 @@ pango_fc_font_init (PangoFcFont *fcfont)
+ }
+ 
+ static void
+-free_metrics_info (PangoFcMetricsInfo *info)
++free_metrics_info (PangoFcMetricsInfo *info, gpointer unused)
+ {
+   pango_font_metrics_unref (info->metrics);
+   g_slice_free (PangoFcMetricsInfo, info);
+diff --git a/pango/pangofc-fontmap.c b/pango/pangofc-fontmap.c
+index a84728a..fd4386c 100644
+--- a/pango/pangofc-fontmap.c
++++ b/pango/pangofc-fontmap.c
+@@ -987,6 +987,23 @@ match_in_thread (gpointer task_data)
+   return NULL;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* No threads on the web: do the work where it is requested. */
++static void
++fc_run_inline (GAsyncQueue *queue, ThreadData *td)
++{
++  switch (td->op)
++    {
++    case FC_INIT:  init_in_thread (td); break;
++    case FC_MATCH: match_in_thread (td); break;
++    case FC_SORT:  sort_in_thread (td); break;
++    case FC_END:   thread_data_free (td); break;
++    default:       g_assert_not_reached ();
++    }
++}
++#define g_async_queue_push(queue, td) fc_run_inline (queue, td)
++#endif
++
+ static gpointer
+ fc_thread_func (gpointer data)
+ {
+@@ -1529,8 +1546,10 @@ start_fontconfig_thread (PangoFcFontMap *fcfontmap)
+ 
+   g_mutex_lock (&fc_init_mutex);
+ 
++#ifndef __EMSCRIPTEN__
+   thread = g_thread_new ("[pango] fontconfig", fc_thread_func, g_async_queue_ref (fcfontmap->priv->queue));
+   g_thread_unref (thread);
++#endif
+ 
+   if (fc_initialized == DEFAULT_CONFIG_NOT_INITIALIZED)
+     {

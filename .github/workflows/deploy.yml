@@ -1,0 +1,114 @@
+# Builds the site and puts it on the gh-pages branch, which is created if it
+# does not exist. The branch only ever holds the latest build, as one commit.
+# Once, after the first run: Settings > Pages > Deploy from a branch > gh-pages, / (root).
+name: Deploy to gh-pages
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push to gh-pages
+  pages: write      # ask Pages to publish it
+
+concurrency:        # a newer push replaces a build that is still running
+  group: gh-pages
+  cancel-in-progress: true
+
+env:
+  GW: ${{ github.workspace }}/work
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: work/port   # the scripts expect to be in $GW/port
+          persist-credentials: false
+
+      # The compiled program only depends on these files. Changes to the page
+      # (web/) reuse it and deploy in a few minutes.
+      - name: Hash the sources of the program
+        id: hash
+        run: |
+          files=$(git -C work/port ls-files -s -- . ':!web' ':!tests' ':!*.md' ':!.github' ':!dist.sh')
+          echo "program=$(sha256sum <<< "$files" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v6
+        id: program
+        with:
+          path: |
+            work/out/gimp.js
+            work/out/gimp.wasm
+            work/out/system.img
+          key: program-${{ steps.hash.outputs.program }}
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends python3-pil
+
+      - name: Install build packages
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          xargs sudo apt-get install -y -q --no-install-recommends < work/port/packages.txt
+          sudo python3 -m pip install -q --break-system-packages meson==1.13.1   # Ubuntu's is too old
+
+      - uses: actions/cache@v6
+        if: steps.program.outputs.cache-hit != 'true'
+        with:
+          path: work/dl
+          key: sources-${{ hashFiles('work/port/sources.sha256') }}
+
+      - name: Build GIMP
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          J=$(nproc); export J
+          chmod +x work/port/*.sh work/port/bin/*   # uploads through the website lose this
+          work/port/fetch.sh
+          work/port/build-libs.sh
+          LOPT=-O2 work/port/link-gimp.sh
+          work/port/stage.sh
+
+      - uses: actions/cache/save@v6
+        if: steps.program.outputs.cache-hit != 'true'
+        with:
+          path: |
+            work/out/gimp.js
+            work/out/gimp.wasm
+            work/out/system.img
+          key: program-${{ steps.hash.outputs.program }}
+
+      - name: Pack the site
+        run: bash work/port/dist.sh
+
+      - name: Try it in Chrome
+        run: |
+          [ -d work/node25 ] || npm install --prefix work/node25 node@25.9.0 puppeteer-core@26.3.0
+          work/node25/node_modules/node/bin/node work/port/tests/files.mjs
+
+      - name: Push to gh-pages
+        working-directory: work/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SITE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          remote="https://x-access-token:$GH_TOKEN@${SITE#https://}.git"
+          touch .nojekyll
+          echo "Built from [$GITHUB_REPOSITORY@${GITHUB_SHA::7}]($SITE/tree/$GITHUB_SHA), which holds the source code and the build scripts." > README.md
+          git init -q -b gh-pages
+          # keep the custom domain, which Pages stores in the branch
+          if git ls-remote --exit-code --heads "$remote" gh-pages > /dev/null; then
+            git fetch -q --depth=1 "$remote" gh-pages
+            git show FETCH_HEAD:CNAME > CNAME 2>/dev/null || rm -f CNAME
+          fi
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "Deploy $GITHUB_SHA"
+          git push -q --force "$remote" gh-pages
+          # Pages does not notice pushes made with the workflow's own token
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent ||
+            echo "::warning::gh-pages is up to date, but Pages did not start. Choose the branch once under Settings > Pages > Deploy from a branch: gh-pages, / (root)."

@@ -1,0 +1,2395 @@
+diff --git a/gio/gapplication.c b/gio/gapplication.c
+index ce69559..5f932d3 100644
+--- a/gio/gapplication.c
++++ b/gio/gapplication.c
+@@ -1481,6 +1481,40 @@ g_application_finalize (GObject *object)
+     ->finalize (object);
+ }
+ 
++static void
++g_action_group_action_added_cb (GActionGroup *action_group,
++                                const gchar *action_name,
++                                gpointer unused)
++{
++  g_action_group_action_added (action_group, action_name);
++}
++
++static void
++g_action_group_action_enabled_changed_cb (GActionGroup *action_group,
++                                          const gchar *action_name,
++                                          gboolean enabled,
++                                          gpointer unused)
++{
++  g_action_group_action_enabled_changed (action_group, action_name, enabled);
++}
++
++static void
++g_action_group_action_removed_cb (GActionGroup *action_group,
++                                  const gchar *action_name,
++                                  gpointer unused)
++{
++  g_action_group_action_removed (action_group, action_name);
++}
++
++static void
++g_action_group_action_state_changed_cb (GActionGroup *action_group,
++                                        const gchar *action_name,
++                                        GVariant *state,
++                                        gpointer unused)
++{
++  g_action_group_action_state_changed (action_group, action_name, state);
++}
++
+ static void
+ g_application_init (GApplication *application)
+ {
+@@ -1492,13 +1526,13 @@ g_application_init (GApplication *application)
+    * we dispose, the action group will die, disconnecting all signals.
+    */
+   g_signal_connect_swapped (application->priv->actions, "action-added",
+-                            G_CALLBACK (g_action_group_action_added), application);
++                            G_CALLBACK (g_action_group_action_added_cb), application);
+   g_signal_connect_swapped (application->priv->actions, "action-enabled-changed",
+-                            G_CALLBACK (g_action_group_action_enabled_changed), application);
++                            G_CALLBACK (g_action_group_action_enabled_changed_cb), application);
+   g_signal_connect_swapped (application->priv->actions, "action-state-changed",
+-                            G_CALLBACK (g_action_group_action_state_changed), application);
++                            G_CALLBACK (g_action_group_action_state_changed_cb), application);
+   g_signal_connect_swapped (application->priv->actions, "action-removed",
+-                            G_CALLBACK (g_action_group_action_removed), application);
++                            G_CALLBACK (g_action_group_action_removed_cb), application);
+ }
+ 
+ static gboolean
+diff --git a/gio/gcancellable.c b/gio/gcancellable.c
+index 44b8bc4..46c3c81 100644
+--- a/gio/gcancellable.c
++++ b/gio/gcancellable.c
+@@ -549,6 +549,22 @@ g_cancellable_cancel (GCancellable *cancellable)
+   g_object_unref (cancellable);
+ }
+ 
++typedef struct
++{
++  GDestroyNotify destroy;
++  gpointer       data;
++} DestroyData;
++
++static void
++destroy_data_free (gpointer  data,
++                   GClosure *closure)
++{
++  DestroyData *destroy_data = data;
++
++  destroy_data->destroy (destroy_data->data);
++  g_free (destroy_data);
++}
++
+ /**
+  * g_cancellable_connect:
+  * @cancellable: A #GCancellable.
+@@ -641,8 +657,15 @@ g_cancellable_connect (GCancellable   *cancellable,
+     {
+       GClosure *closure;
+ 
+-      closure = g_cclosure_new (callback, g_steal_pointer (&data),
+-                                (GClosureNotify) g_steal_pointer (&data_destroy_func));
++      closure = g_cclosure_new (callback, data, NULL);
++      if (data_destroy_func)
++        {
++          DestroyData *destroy_data = g_new (DestroyData, 1);
++
++          destroy_data->destroy = g_steal_pointer (&data_destroy_func);
++          destroy_data->data = data;
++          g_closure_add_finalize_notifier (closure, destroy_data, destroy_data_free);
++        }
+ 
+       id = g_signal_connect_closure_by_id (cancellable, signals[CANCELLED],
+                                            0, closure, FALSE);
+@@ -854,6 +877,13 @@ static GSourceFuncs cancellable_source_funcs =
+   NULL,
+ };
+ 
++static void
++g_free_cb (gpointer mem,
++           gpointer unused)
++{
++  g_free (mem);
++}
++
+ /**
+  * g_cancellable_source_new:
+  * @cancellable: (nullable): a #GCancellable, or %NULL
+@@ -896,7 +926,7 @@ g_cancellable_source_new (GCancellable *cancellable)
+         g_signal_connect_data (cancellable, "cancelled",
+                                G_CALLBACK (cancellable_source_cancelled),
+                                cancellable_source->self_ptr,
+-                               (GClosureNotify) g_free, G_CONNECT_DEFAULT);
++                               (GClosureNotify) g_free_cb, G_CONNECT_DEFAULT);
+       if (g_cancellable_is_cancelled (cancellable))
+         g_source_set_ready_time (source, 0);
+     }
+diff --git a/gio/gdbusintrospection.c b/gio/gdbusintrospection.c
+index df5daa3..cbc4e4a 100644
+--- a/gio/gdbusintrospection.c
++++ b/gio/gdbusintrospection.c
+@@ -1008,22 +1008,36 @@ parse_data_steal_nodes (ParseData *data,
+ 
+ /* ---------------------------------------------------------------------------------------------------- */
+ 
++static void
++g_dbus_annotation_info_unref_cb (GDBusAnnotationInfo *info,
++                                 gpointer unused)
++{
++  g_dbus_annotation_info_unref (info);
++}
++
+ static void
+ parse_data_free_annotations (ParseData *data)
+ {
+   if (data->annotations == NULL)
+     return;
+-  g_ptr_array_foreach (data->annotations, (GFunc) g_dbus_annotation_info_unref, NULL);
++  g_ptr_array_foreach (data->annotations, (GFunc) g_dbus_annotation_info_unref_cb, NULL);
+   g_ptr_array_free (data->annotations, TRUE);
+   data->annotations = NULL;
+ }
+ 
++static void
++g_dbus_arg_info_unref_cb (GDBusArgInfo *info,
++                          gpointer unused)
++{
++  g_dbus_arg_info_unref (info);
++}
++
+ static void
+ parse_data_free_args (ParseData *data)
+ {
+   if (data->args == NULL)
+     return;
+-  g_ptr_array_foreach (data->args, (GFunc) g_dbus_arg_info_unref, NULL);
++  g_ptr_array_foreach (data->args, (GFunc) g_dbus_arg_info_unref_cb, NULL);
+   g_ptr_array_free (data->args, TRUE);
+   data->args = NULL;
+ }
+@@ -1033,57 +1047,92 @@ parse_data_free_out_args (ParseData *data)
+ {
+   if (data->out_args == NULL)
+     return;
+-  g_ptr_array_foreach (data->out_args, (GFunc) g_dbus_arg_info_unref, NULL);
++  g_ptr_array_foreach (data->out_args, (GFunc) g_dbus_arg_info_unref_cb, NULL);
+   g_ptr_array_free (data->out_args, TRUE);
+   data->out_args = NULL;
+ }
+ 
++static void
++g_dbus_method_info_unref_cb (GDBusMethodInfo *info,
++                             gpointer unused)
++{
++  g_dbus_method_info_unref (info);
++}
++
+ static void
+ parse_data_free_methods (ParseData *data)
+ {
+   if (data->methods == NULL)
+     return;
+-  g_ptr_array_foreach (data->methods, (GFunc) g_dbus_method_info_unref, NULL);
++  g_ptr_array_foreach (data->methods, (GFunc) g_dbus_method_info_unref_cb, NULL);
+   g_ptr_array_free (data->methods, TRUE);
+   data->methods = NULL;
+ }
+ 
++static void
++g_dbus_signal_info_unref_cb (GDBusSignalInfo *info,
++                             gpointer unused)
++{
++  g_dbus_signal_info_unref (info);
++}
++
+ static void
+ parse_data_free_signals (ParseData *data)
+ {
+   if (data->signals == NULL)
+     return;
+-  g_ptr_array_foreach (data->signals, (GFunc) g_dbus_signal_info_unref, NULL);
++  g_ptr_array_foreach (data->signals, (GFunc) g_dbus_signal_info_unref_cb, NULL);
+   g_ptr_array_free (data->signals, TRUE);
+   data->signals = NULL;
+ }
+ 
++static void
++g_dbus_property_info_unref_cb (GDBusPropertyInfo *info,
++                               gpointer unused)
++{
++  g_dbus_property_info_unref (info);
++}
++
+ static void
+ parse_data_free_properties (ParseData *data)
+ {
+   if (data->properties == NULL)
+     return;
+-  g_ptr_array_foreach (data->properties, (GFunc) g_dbus_property_info_unref, NULL);
++  g_ptr_array_foreach (data->properties, (GFunc) g_dbus_property_info_unref_cb, NULL);
+   g_ptr_array_free (data->properties, TRUE);
+   data->properties = NULL;
+ }
+ 
++static void
++g_dbus_interface_info_unref_cb (GDBusInterfaceInfo *info,
++                                gpointer unused)
++{
++  g_dbus_interface_info_unref (info);
++}
++
+ static void
+ parse_data_free_interfaces (ParseData *data)
+ {
+   if (data->interfaces == NULL)
+     return;
+-  g_ptr_array_foreach (data->interfaces, (GFunc) g_dbus_interface_info_unref, NULL);
++  g_ptr_array_foreach (data->interfaces, (GFunc) g_dbus_interface_info_unref_cb, NULL);
+   g_ptr_array_free (data->interfaces, TRUE);
+   data->interfaces = NULL;
+ }
+ 
++static void
++g_dbus_node_info_unref_cb (GDBusNodeInfo *info,
++                           gpointer unused)
++{
++  g_dbus_node_info_unref (info);
++}
++
+ static void
+ parse_data_free_nodes (ParseData *data)
+ {
+   if (data->nodes == NULL)
+     return;
+-  g_ptr_array_foreach (data->nodes, (GFunc) g_dbus_node_info_unref, NULL);
++  g_ptr_array_foreach (data->nodes, (GFunc) g_dbus_node_info_unref_cb, NULL);
+   g_ptr_array_free (data->nodes, TRUE);
+   data->nodes = NULL;
+ }
+@@ -1193,7 +1242,7 @@ parse_data_free (ParseData *data)
+   for (l = data->annotations_stack; l != NULL; l = l->next)
+     {
+       GPtrArray *annotations = l->data;
+-      g_ptr_array_foreach (annotations, (GFunc) g_dbus_annotation_info_unref, NULL);
++      g_ptr_array_foreach (annotations, (GFunc) g_dbus_annotation_info_unref_cb, NULL);
+       g_ptr_array_free (annotations, TRUE);
+     }
+   g_slist_free (data->annotations_stack);
+@@ -1202,7 +1251,7 @@ parse_data_free (ParseData *data)
+   for (l = data->interfaces_stack; l != NULL; l = l->next)
+     {
+       GPtrArray *interfaces = l->data;
+-      g_ptr_array_foreach (interfaces, (GFunc) g_dbus_interface_info_unref, NULL);
++      g_ptr_array_foreach (interfaces, (GFunc) g_dbus_interface_info_unref_cb, NULL);
+       g_ptr_array_free (interfaces, TRUE);
+     }
+   g_slist_free (data->interfaces_stack);
+@@ -1211,7 +1260,7 @@ parse_data_free (ParseData *data)
+   for (l = data->nodes_stack; l != NULL; l = l->next)
+     {
+       GPtrArray *nodes = l->data;
+-      g_ptr_array_foreach (nodes, (GFunc) g_dbus_node_info_unref, NULL);
++      g_ptr_array_foreach (nodes, (GFunc) g_dbus_node_info_unref_cb, NULL);
+       g_ptr_array_free (nodes, TRUE);
+     }
+   g_slist_free (data->nodes_stack);
+diff --git a/gio/gdbusobjectmanagerclient.c b/gio/gdbusobjectmanagerclient.c
+index b01bbc0..5343af9 100644
+--- a/gio/gdbusobjectmanagerclient.c
++++ b/gio/gdbusobjectmanagerclient.c
+@@ -1256,7 +1256,7 @@ weak_ref_new (GObject *object)
+ }
+ 
+ static void
+-weak_ref_free (GWeakRef *weak_ref)
++weak_ref_free (GWeakRef *weak_ref, gpointer unused)
+ {
+   g_weak_ref_clear (weak_ref);
+   g_free (weak_ref);
+@@ -1313,7 +1313,7 @@ on_get_managed_objects_finish (GObject      *source,
+  out:
+   g_clear_error (&error);
+   g_clear_pointer (&value, g_variant_unref);
+-  weak_ref_free (manager_weak);
++  weak_ref_free (manager_weak, NULL);
+ }
+ 
+ static void
+@@ -1826,6 +1826,13 @@ g_dbus_object_manager_client_get_interface  (GDBusObjectManager  *_manager,
+   return ret;
+ }
+ 
++static void
++g_object_ref_cb (gpointer object,
++                 gpointer unused)
++{
++  g_object_ref (object);
++}
++
+ static GList *
+ g_dbus_object_manager_client_get_objects (GDBusObjectManager *_manager)
+ {
+@@ -1836,7 +1843,7 @@ g_dbus_object_manager_client_get_objects (GDBusObjectManager *_manager)
+ 
+   g_mutex_lock (&manager->priv->lock);
+   ret = g_hash_table_get_values (manager->priv->map_object_path_to_object_proxy);
+-  g_list_foreach (ret, (GFunc) g_object_ref, NULL);
++  g_list_foreach (ret, (GFunc) g_object_ref_cb, NULL);
+   g_mutex_unlock (&manager->priv->lock);
+ 
+   return ret;
+diff --git a/gio/gdbusobjectproxy.c b/gio/gdbusobjectproxy.c
+index dcdfe5b..7ae8cb5 100644
+--- a/gio/gdbusobjectproxy.c
++++ b/gio/gdbusobjectproxy.c
+@@ -237,6 +237,13 @@ g_dbus_object_proxy_get_interface (GDBusObject *object,
+   return (GDBusInterface *) ret; /* TODO: proper cast */
+ }
+ 
++static void
++g_object_ref_cb (gpointer object,
++                 gpointer unused)
++{
++  g_object_ref (object);
++}
++
+ static GList *
+ g_dbus_object_proxy_get_interfaces (GDBusObject *object)
+ {
+@@ -249,7 +256,7 @@ g_dbus_object_proxy_get_interfaces (GDBusObject *object)
+ 
+   g_mutex_lock (&proxy->priv->lock);
+   ret = g_hash_table_get_values (proxy->priv->map_name_to_iface);
+-  g_list_foreach (ret, (GFunc) g_object_ref, NULL);
++  g_list_foreach (ret, (GFunc) g_object_ref_cb, NULL);
+   g_mutex_unlock (&proxy->priv->lock);
+ 
+   return ret;
+diff --git a/gio/gdbusobjectskeleton.c b/gio/gdbusobjectskeleton.c
+index f137675..bfff6e2 100644
+--- a/gio/gdbusobjectskeleton.c
++++ b/gio/gdbusobjectskeleton.c
+@@ -440,6 +440,13 @@ g_dbus_object_skeleton_get_interface (GDBusObject  *_object,
+   return ret;
+ }
+ 
++static void
++g_object_ref_cb (gpointer object,
++                 gpointer unused)
++{
++  g_object_ref (object);
++}
++
+ static GList *
+ g_dbus_object_skeleton_get_interfaces (GDBusObject *_object)
+ {
+@@ -452,7 +459,7 @@ g_dbus_object_skeleton_get_interfaces (GDBusObject *_object)
+ 
+   g_mutex_lock (&object->priv->lock);
+   ret = g_hash_table_get_values (object->priv->map_name_to_iface);
+-  g_list_foreach (ret, (GFunc) g_object_ref, NULL);
++  g_list_foreach (ret, (GFunc) g_object_ref_cb, NULL);
+   g_mutex_unlock (&object->priv->lock);
+ 
+   return ret;
+@@ -475,7 +482,7 @@ g_dbus_object_skeleton_flush (GDBusObjectSkeleton *object)
+ 
+   g_mutex_lock (&object->priv->lock);
+   to_flush = g_hash_table_get_values_as_ptr_array (object->priv->map_name_to_iface);
+-  g_ptr_array_foreach (to_flush, (GFunc) g_object_ref, NULL);
++  g_ptr_array_foreach (to_flush, (GFunc) g_object_ref_cb, NULL);
+   g_ptr_array_set_free_func (to_flush, g_object_unref);
+   g_mutex_unlock (&object->priv->lock);
+ 
+diff --git a/gio/gdbusprivate.c b/gio/gdbusprivate.c
+index 204d4c0..2e86f26 100644
+--- a/gio/gdbusprivate.c
++++ b/gio/gdbusprivate.c
+@@ -227,10 +227,17 @@ ensure_type (GType gtype)
+   g_ptr_array_add (ensured_classes, g_type_class_ref (gtype));
+ }
+ 
++static void
++g_type_class_unref_cb (gpointer g_class,
++                       gpointer unused)
++{
++  g_type_class_unref (g_class);
++}
++
+ static void
+ release_required_types (void)
+ {
+-  g_ptr_array_foreach (ensured_classes, (GFunc) g_type_class_unref, NULL);
++  g_ptr_array_foreach (ensured_classes, (GFunc) g_type_class_unref_cb, NULL);
+   g_ptr_array_unref (ensured_classes);
+   ensured_classes = NULL;
+ }
+diff --git a/gio/gdbusserver.c b/gio/gdbusserver.c
+index 23b75a9..0bee4cc 100644
+--- a/gio/gdbusserver.c
++++ b/gio/gdbusserver.c
+@@ -596,6 +596,13 @@ g_dbus_server_is_active (GDBusServer *server)
+   return server->active;
+ }
+ 
++static void
++g_object_unref_cb (gpointer object,
++                   gpointer unused)
++{
++  g_object_unref (object);
++}
++
+ /**
+  * g_dbus_server_start:
+  * @server: A #GDBusServer.
+@@ -616,7 +623,7 @@ g_dbus_server_start (GDBusServer *server)
+                                                          "run",
+                                                          G_CALLBACK (on_run),
+                                                          g_object_ref (server),
+-                                                         (GClosureNotify) g_object_unref,
++                                                         (GClosureNotify) g_object_unref_cb,
+                                                          G_CONNECT_DEFAULT);
+   g_socket_service_start (G_SOCKET_SERVICE (server->listener));
+   server->active = TRUE;
+diff --git a/gio/gdesktopappinfo.c b/gio/gdesktopappinfo.c
+index 80906f5..1792af1 100644
+--- a/gio/gdesktopappinfo.c
++++ b/gio/gdesktopappinfo.c
+@@ -3563,6 +3563,13 @@ launch_uris_bus_get_cb (GObject      *object,
+   g_clear_object (&session_bus);
+ }
+ 
++static gchar *
++g_strdup_cb (const gchar *str,
++             gpointer unused)
++{
++  return g_strdup (str);
++}
++
+ static void
+ g_desktop_app_info_launch_uris_async (GAppInfo           *appinfo,
+                                       GList              *uris,
+@@ -3578,7 +3585,7 @@ g_desktop_app_info_launch_uris_async (GAppInfo           *appinfo,
+   g_task_set_source_tag (task, g_desktop_app_info_launch_uris_async);
+ 
+   data = g_new0 (LaunchUrisData, 1);
+-  data->uris = g_list_copy_deep (uris, (GCopyFunc) g_strdup, NULL);
++  data->uris = g_list_copy_deep (uris, (GCopyFunc) g_strdup_cb, NULL);
+   g_set_object (&data->context, context);
+   g_task_set_task_data (task, g_steal_pointer (&data), (GDestroyNotify) launch_uris_data_free);
+ 
+diff --git a/gio/gdocumentportal.c b/gio/gdocumentportal.c
+index 8d181a5..11a5f86 100644
+--- a/gio/gdocumentportal.c
++++ b/gio/gdocumentportal.c
+@@ -117,6 +117,13 @@ opening_ro_might_succeed (int saved_errno)
+     }
+ }
+ 
++static gchar *
++g_strdup_cb (const gchar *str,
++             gpointer unused)
++{
++  return g_strdup (str);
++}
++
+ GList *
+ g_document_portal_add_documents (GList       *uris,
+                                  const char  *app_id,
+@@ -263,7 +270,7 @@ g_document_portal_add_documents (GList       *uris,
+     }
+   else
+     {
+-      ruris = g_list_copy_deep (uris, (GCopyFunc)g_strdup, NULL);
++      ruris = g_list_copy_deep (uris, (GCopyFunc)g_strdup_cb, NULL);
+       g_variant_builder_clear (&builder);
+     }
+ 
+diff --git a/gio/gio-tool-mount.c b/gio/gio-tool-mount.c
+index 6838775..4924370 100644
+--- a/gio/gio-tool-mount.c
++++ b/gio/gio-tool-mount.c
+@@ -153,7 +153,8 @@ ask_password_cb (GMountOperation *op,
+                  const char      *message,
+                  const char      *default_user,
+                  const char      *default_domain,
+-                 GAskPasswordFlags flags)
++                 GAskPasswordFlags flags,
++                 gpointer          unused)
+ {
+   if ((flags & G_ASK_PASSWORD_ANONYMOUS_SUPPORTED) && anonymous)
+     {
+@@ -1093,7 +1094,8 @@ monitor_print_drive (GDrive *drive)
+ }
+ 
+ static void
+-monitor_mount_added (GVolumeMonitor *volume_monitor, GMount *mount)
++monitor_mount_added (GVolumeMonitor *volume_monitor, GMount *mount,
++                     gpointer unused)
+ {
+   char *name;
+   name = g_mount_get_name (mount);
+@@ -1103,7 +1105,8 @@ monitor_mount_added (GVolumeMonitor *volume_monitor, GMount *mount)
+ }
+ 
+ static void
+-monitor_mount_removed (GVolumeMonitor *volume_monitor, GMount *mount)
++monitor_mount_removed (GVolumeMonitor *volume_monitor, GMount *mount,
++                       gpointer unused)
+ {
+   char *name;
+   name = g_mount_get_name (mount);
+@@ -1113,7 +1116,8 @@ monitor_mount_removed (GVolumeMonitor *volume_monitor, GMount *mount)
+ }
+ 
+ static void
+-monitor_mount_changed (GVolumeMonitor *volume_monitor, GMount *mount)
++monitor_mount_changed (GVolumeMonitor *volume_monitor, GMount *mount,
++                       gpointer unused)
+ {
+   char *name;
+   name = g_mount_get_name (mount);
+@@ -1123,7 +1127,8 @@ monitor_mount_changed (GVolumeMonitor *volume_monitor, GMount *mount)
+ }
+ 
+ static void
+-monitor_mount_pre_unmount (GVolumeMonitor *volume_monitor, GMount *mount)
++monitor_mount_pre_unmount (GVolumeMonitor *volume_monitor, GMount *mount,
++                           gpointer unused)
+ {
+   char *name;
+   name = g_mount_get_name (mount);
+@@ -1133,7 +1138,8 @@ monitor_mount_pre_unmount (GVolumeMonitor *volume_monitor, GMount *mount)
+ }
+ 
+ static void
+-monitor_volume_added (GVolumeMonitor *volume_monitor, GVolume *volume)
++monitor_volume_added (GVolumeMonitor *volume_monitor, GVolume *volume,
++                      gpointer unused)
+ {
+   char *name;
+   name = g_volume_get_name (volume);
+@@ -1143,7 +1149,8 @@ monitor_volume_added (GVolumeMonitor *volume_monitor, GVolume *volume)
+ }
+ 
+ static void
+-monitor_volume_removed (GVolumeMonitor *volume_monitor, GVolume *volume)
++monitor_volume_removed (GVolumeMonitor *volume_monitor, GVolume *volume,
++                        gpointer unused)
+ {
+   char *name;
+   name = g_volume_get_name (volume);
+@@ -1153,7 +1160,8 @@ monitor_volume_removed (GVolumeMonitor *volume_monitor, GVolume *volume)
+ }
+ 
+ static void
+-monitor_volume_changed (GVolumeMonitor *volume_monitor, GVolume *volume)
++monitor_volume_changed (GVolumeMonitor *volume_monitor, GVolume *volume,
++                        gpointer unused)
+ {
+   char *name;
+   name = g_volume_get_name (volume);
+@@ -1163,7 +1171,8 @@ monitor_volume_changed (GVolumeMonitor *volume_monitor, GVolume *volume)
+ }
+ 
+ static void
+-monitor_drive_connected (GVolumeMonitor *volume_monitor, GDrive *drive)
++monitor_drive_connected (GVolumeMonitor *volume_monitor, GDrive *drive,
++                         gpointer unused)
+ {
+   char *name;
+   name = g_drive_get_name (drive);
+@@ -1173,7 +1182,8 @@ monitor_drive_connected (GVolumeMonitor *volume_monitor, GDrive *drive)
+ }
+ 
+ static void
+-monitor_drive_disconnected (GVolumeMonitor *volume_monitor, GDrive *drive)
++monitor_drive_disconnected (GVolumeMonitor *volume_monitor, GDrive *drive,
++                            gpointer unused)
+ {
+   char *name;
+   name = g_drive_get_name (drive);
+@@ -1183,7 +1193,8 @@ monitor_drive_disconnected (GVolumeMonitor *volume_monitor, GDrive *drive)
+ }
+ 
+ static void
+-monitor_drive_changed (GVolumeMonitor *volume_monitor, GDrive *drive)
++monitor_drive_changed (GVolumeMonitor *volume_monitor, GDrive *drive,
++                       gpointer unused)
+ {
+   char *name;
+   name = g_drive_get_name (drive);
+@@ -1193,7 +1204,8 @@ monitor_drive_changed (GVolumeMonitor *volume_monitor, GDrive *drive)
+ }
+ 
+ static void
+-monitor_drive_eject_button (GVolumeMonitor *volume_monitor, GDrive *drive)
++monitor_drive_eject_button (GVolumeMonitor *volume_monitor, GDrive *drive,
++                            gpointer unused)
+ {
+   char *name;
+   name = g_drive_get_name (drive);
+diff --git a/gio/gkeyfilesettingsbackend.c b/gio/gkeyfilesettingsbackend.c
+index 0a4bcd6..77013d4 100644
+--- a/gio/gkeyfilesettingsbackend.c
++++ b/gio/gkeyfilesettingsbackend.c
+@@ -528,6 +528,14 @@ keyfile_to_tree (GKeyfileSettingsBackend *kfsb,
+   g_strfreev (groups);
+ }
+ 
++static int
++strcmp_cb (const char *arg1,
++           const char *arg2,
++           gpointer unused)
++{
++  return strcmp (arg1, arg2);
++}
++
+ static void
+ g_keyfile_settings_backend_keyfile_reload (GKeyfileSettingsBackend *kfsb)
+ {
+@@ -546,7 +554,7 @@ g_keyfile_settings_backend_keyfile_reload (GKeyfileSettingsBackend *kfsb)
+       GKeyFile *keyfiles[2];
+       GTree *tree;
+ 
+-      tree = g_tree_new_full ((GCompareDataFunc) strcmp, NULL,
++      tree = g_tree_new_full ((GCompareDataFunc) strcmp_cb, NULL,
+                               g_free, g_free);
+ 
+       keyfiles[0] = kfsb->keyfile;
+diff --git a/gio/gsettingsbackend.c b/gio/gsettingsbackend.c
+index a1245f4..2abe39c 100644
+--- a/gio/gsettingsbackend.c
++++ b/gio/gsettingsbackend.c
+@@ -133,12 +133,9 @@ struct _GSettingsBackendWatch
+ 
+ struct _GSettingsBackendClosure
+ {
+-  void (*function) (GObject           *target,
+-                    GSettingsBackend  *backend,
+-                    const gchar       *name,
+-                    gpointer           origin_tag,
+-                    gchar            **names);
+-
++  /* a member of GSettingsListenerVTable; its place there tells the type */
++  gpointer           function;
++  gsize              function_offset;
+   GMainContext      *context;
+   GObject           *target;
+   GSettingsBackend  *backend;
+@@ -267,8 +264,22 @@ g_settings_backend_invoke_closure (gpointer user_data)
+ {
+   GSettingsBackendClosure *closure = user_data;
+ 
+-  closure->function (closure->target, closure->backend, closure->name,
+-                     closure->origin_tag, closure->names);
++  switch (closure->function_offset)
++    {
++    case G_STRUCT_OFFSET (GSettingsListenerVTable, keys_changed):
++      ((void (*) (GObject *, GSettingsBackend *, const gchar *, gpointer, const gchar * const *)) closure->function)
++        (closure->target, closure->backend, closure->name, closure->origin_tag, (const gchar * const *) closure->names);
++      break;
++    case G_STRUCT_OFFSET (GSettingsListenerVTable, changed):
++    case G_STRUCT_OFFSET (GSettingsListenerVTable, path_changed):
++      ((void (*) (GObject *, GSettingsBackend *, const gchar *, gpointer)) closure->function)
++        (closure->target, closure->backend, closure->name, closure->origin_tag);
++      break;
++    default:
++      ((void (*) (GObject *, GSettingsBackend *, const gchar *)) closure->function)
++        (closure->target, closure->backend, closure->name);
++      break;
++    }
+ 
+   if (closure->context)
+     g_main_context_unref (closure->context);
+@@ -318,6 +329,7 @@ g_settings_backend_dispatch_signal (GSettingsBackend    *backend,
+       closure->target = g_steal_pointer (&target);
+       closure->function = G_STRUCT_MEMBER (void *, watch->vtable,
+                                            function_offset);
++      closure->function_offset = function_offset;
+       closure->name = g_strdup (name);
+       closure->origin_tag = origin_tag;
+       closure->names = g_strdupv ((gchar **) names);
+@@ -957,6 +969,14 @@ g_settings_backend_variant_unref0 (gpointer data)
+     g_variant_unref (data);
+ }
+ 
++static int
++strcmp_cb (const char *arg1,
++           const char *arg2,
++           gpointer unused)
++{
++  return strcmp (arg1, arg2);
++}
++
+ /*< private >
+  * g_settings_backend_create_tree:
+  *
+@@ -969,7 +989,7 @@ g_settings_backend_variant_unref0 (gpointer data)
+ GTree *
+ g_settings_backend_create_tree (void)
+ {
+-  return g_tree_new_full ((GCompareDataFunc) strcmp, NULL,
++  return g_tree_new_full ((GCompareDataFunc) strcmp_cb, NULL,
+                           g_free, g_settings_backend_variant_unref0);
+ }
+ 
+diff --git a/gio/gtask.c b/gio/gtask.c
+index 45006c2..706c3cf 100644
+--- a/gio/gtask.c
++++ b/gio/gtask.c
+@@ -1709,7 +1709,13 @@ g_task_run_in_thread (GTask           *task,
+   /* The task may already be cancelled, or g_thread_pool_push() may
+    * have failed.
+    */
++#ifdef __EMSCRIPTEN__
++  /* The task ran inline, so having completed is the normal case and the
++   * result has been returned already, unless it had been cancelled first. */
++  if (task->thread_complete && task->thread_cancelled)
++#else
+   if (task->thread_complete)
++#endif
+     {
+       g_mutex_unlock (&task->lock);
+       g_task_return (task, G_TASK_RETURN_FROM_THREAD);
+diff --git a/gio/gtestdbus.c b/gio/gtestdbus.c
+index ee1d972..5c375a2 100644
+--- a/gio/gtestdbus.c
++++ b/gio/gtestdbus.c
+@@ -77,6 +77,13 @@ unref_on_idle (gpointer object)
+   return FALSE;
+ }
+ 
++static void
++g_main_loop_quit_cb (GMainLoop *loop,
++                     gpointer unused)
++{
++  g_main_loop_quit (loop);
++}
++
+ static gboolean
+ _g_object_unref_and_wait_weak_notify (gpointer object)
+ {
+@@ -86,7 +93,7 @@ _g_object_unref_and_wait_weak_notify (gpointer object)
+   data.loop = g_main_loop_new (NULL, FALSE);
+   data.timed_out = FALSE;
+ 
+-  g_object_weak_ref (object, (GWeakNotify) g_main_loop_quit, data.loop);
++  g_object_weak_ref (object, (GWeakNotify) g_main_loop_quit_cb, data.loop);
+ 
+   /* Drop the strong ref held by the caller in an idle callback. This is to
+    * make sure the mainloop is already running when weak notify happens (when
+diff --git a/gio/gunixvolumemonitor.c b/gio/gunixvolumemonitor.c
+index 2caf8dd..c0ac372 100644
+--- a/gio/gunixvolumemonitor.c
++++ b/gio/gunixvolumemonitor.c
+@@ -101,6 +101,13 @@ g_unix_volume_monitor_dispose (GObject *object)
+   G_OBJECT_CLASS (g_unix_volume_monitor_parent_class)->dispose (object);
+ }
+ 
++static gpointer
++g_object_ref_cb (gpointer object,
++                 gpointer unused)
++{
++  return g_object_ref (object);
++}
++
+ static GList *
+ get_mounts (GVolumeMonitor *volume_monitor)
+ {
+@@ -108,7 +115,7 @@ get_mounts (GVolumeMonitor *volume_monitor)
+   
+   monitor = G_UNIX_VOLUME_MONITOR (volume_monitor);
+ 
+-  return g_list_copy_deep (monitor->mounts, (GCopyFunc) g_object_ref, NULL);
++  return g_list_copy_deep (monitor->mounts, (GCopyFunc) g_object_ref_cb, NULL);
+ }
+ 
+ static GList *
+@@ -118,7 +125,7 @@ get_volumes (GVolumeMonitor *volume_monitor)
+   
+   monitor = G_UNIX_VOLUME_MONITOR (volume_monitor);
+ 
+-  return g_list_copy_deep (monitor->volumes, (GCopyFunc) g_object_ref, NULL);
++  return g_list_copy_deep (monitor->volumes, (GCopyFunc) g_object_ref_cb, NULL);
+ }
+ 
+ static GList *
+diff --git a/gio/meson.build b/gio/meson.build
+index a3e6f18..62ad07b 100644
+--- a/gio/meson.build
++++ b/gio/meson.build
+@@ -60,7 +60,11 @@ if host_system != 'windows'
+       network_libs += [ cc.find_library('socket') ]
+       network_args += [ '-lsocket' ]
+     else
+-      error('Could not find res_query()')
++      if host_system == 'emscripten'
++        # no DNS in the sandbox; the runtime stubs res_query()
++      else
++        error('Could not find res_query()')
++      endif
+     endif
+   endif
+ 
+diff --git a/girepository/gibaseinfo.c b/girepository/gibaseinfo.c
+index 1b3d3b8..cc07754 100644
+--- a/girepository/gibaseinfo.c
++++ b/girepository/gibaseinfo.c
+@@ -129,14 +129,14 @@ gi_base_info_finalize (GIBaseInfo *self)
+ }
+ 
+ static void
+-gi_base_info_class_init (GIBaseInfoClass *klass)
++gi_base_info_class_init (GIBaseInfoClass *klass, gpointer unused)
+ {
+   klass->info_type = GI_INFO_TYPE_INVALID;
+   klass->finalize = gi_base_info_finalize;
+ }
+ 
+ static void
+-gi_base_info_init (GIBaseInfo *self)
++gi_base_info_init (GIBaseInfo *self, gpointer unused)
+ {
+   /* Initialise a dynamically allocated #GIBaseInfo’s members.
+    *
+diff --git a/girepository/girepository.c b/girepository/girepository.c
+index b22bad1..5c3918b 100644
+--- a/girepository/girepository.c
++++ b/girepository/girepository.c
+@@ -1698,7 +1698,7 @@ compare_candidate_reverse (struct NamespaceVersionCandidadate *c1,
+ }
+ 
+ static void
+-free_candidate (struct NamespaceVersionCandidadate *candidate)
++free_candidate (struct NamespaceVersionCandidadate *candidate, gpointer unused)
+ {
+   g_mapped_file_unref (candidate->mfile);
+   g_free (candidate->path);
+@@ -1884,7 +1884,7 @@ gi_repository_enumerate_versions (GIRepository *repository,
+     {
+       struct NamespaceVersionCandidadate *candidate = link->data;
+       g_ptr_array_add (versions, g_steal_pointer (&candidate->version));
+-      free_candidate (candidate);
++      free_candidate (candidate, NULL);
+     }
+   g_slist_free (candidates);
+ 
+diff --git a/girepository/gitypelib.c b/girepository/gitypelib.c
+index 184ffd0..67616e8 100644
+--- a/girepository/gitypelib.c
++++ b/girepository/gitypelib.c
+@@ -2385,6 +2385,13 @@ gi_typelib_ref (GITypelib *typelib)
+   return typelib;
+ }
+ 
++static void
++g_module_close_cb (GModule *module,
++                   gpointer unused)
++{
++  g_module_close (module);
++}
++
+ /**
+  * gi_typelib_unref:
+  * @typelib: (transfer full): a #GITypelib
+@@ -2408,7 +2415,7 @@ gi_typelib_unref (GITypelib *typelib)
+ 
+       if (typelib->modules)
+         {
+-          g_list_foreach (typelib->modules, (GFunc) (void *) g_module_close, NULL);
++          g_list_foreach (typelib->modules, (GFunc) (void *) g_module_close_cb, NULL);
+           g_list_free (typelib->modules);
+         }
+       g_slice_free (GITypelib, typelib);
+diff --git a/glib/garray.c b/glib/garray.c
+index b372159..8eda6d1 100644
+--- a/glib/garray.c
++++ b/glib/garray.c
+@@ -33,6 +33,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ 
++#include "gcallbacks-private.h"
+ #include "garray.h"
+ 
+ #include "galloca.h"
+@@ -940,8 +941,8 @@ g_array_sort (GArray       *farray,
+     g_sort_array (array->data,
+                   array->len,
+                   array->elt_size,
+-                  (GCompareDataFunc) compare_func,
+-                  NULL);
++                  _g_call_compare_func,
++                  (gpointer) compare_func);
+ }
+ 
+ /**
+@@ -2434,8 +2435,8 @@ g_ptr_array_sort (GPtrArray    *array,
+     g_sort_array (array->pdata,
+                   array->len,
+                   sizeof (gpointer),
+-                  (GCompareDataFunc) compare_func,
+-                  NULL);
++                  _g_call_compare_func,
++                  (gpointer) compare_func);
+ }
+ 
+ /* Please keep this doc-comment in sync with
+diff --git a/glib/gasyncqueue.c b/glib/gasyncqueue.c
+index c8b914c..8c8d41c 100644
+--- a/glib/gasyncqueue.c
++++ b/glib/gasyncqueue.c
+@@ -26,6 +26,7 @@
+ 
+ #include "config.h"
+ 
++#include "gcallbacks-private.h"
+ #include "gasyncqueue.h"
+ #include "gasyncqueueprivate.h"
+ 
+@@ -182,7 +183,7 @@ g_async_queue_unref (GAsyncQueue *queue)
+       g_mutex_clear (&queue->mutex);
+       g_cond_clear (&queue->cond);
+       if (queue->item_free_func)
+-        g_queue_foreach (&queue->queue, (GFunc) queue->item_free_func, NULL);
++        g_queue_foreach (&queue->queue, _g_call_destroy_notify, (gpointer) queue->item_free_func);
+       g_queue_clear (&queue->queue);
+       g_free (queue);
+     }
+diff --git a/glib/gbookmarkfile.c b/glib/gbookmarkfile.c
+index 7392b1e..6049fee 100644
+--- a/glib/gbookmarkfile.c
++++ b/glib/gbookmarkfile.c
+@@ -243,7 +243,7 @@ bookmark_app_info_free (BookmarkAppInfo *app_info)
+ }
+ 
+ static BookmarkAppInfo *
+-bookmark_app_info_copy (BookmarkAppInfo *app_info)
++bookmark_app_info_copy (BookmarkAppInfo *app_info, gpointer unused)
+ {
+   BookmarkAppInfo *copy;
+ 
+@@ -355,6 +355,13 @@ bookmark_metadata_free (BookmarkMetadata *metadata)
+   g_slice_free (BookmarkMetadata, metadata);
+ }
+ 
++static gchar *
++g_strdup_cb (const gchar *str,
++             gpointer unused)
++{
++  return g_strdup (str);
++}
++
+ static BookmarkMetadata *
+ bookmark_metadata_copy (BookmarkMetadata *metadata)
+ {
+@@ -370,7 +377,7 @@ bookmark_metadata_copy (BookmarkMetadata *metadata)
+   copy->icon_href = g_strdup (metadata->icon_href);
+   copy->icon_mime = g_strdup (metadata->icon_mime);
+ 
+-  copy->groups = g_list_copy_deep (metadata->groups, (GCopyFunc) g_strdup, NULL);
++  copy->groups = g_list_copy_deep (metadata->groups, (GCopyFunc) g_strdup_cb, NULL);
+   copy->applications =
+     g_list_copy_deep (metadata->applications, (GCopyFunc) bookmark_app_info_copy, NULL);
+ 
+@@ -569,7 +576,7 @@ bookmark_item_free (BookmarkItem *item)
+ }
+ 
+ static BookmarkItem *
+-bookmark_item_copy (BookmarkItem *item)
++bookmark_item_copy (BookmarkItem *item, gpointer unused)
+ {
+   BookmarkItem* copy;
+ 
+diff --git a/glib/gcallbacks-private.h b/glib/gcallbacks-private.h
+new file mode 100644
+index 0000000..3f24c0d
+--- /dev/null
++++ b/glib/gcallbacks-private.h
+@@ -0,0 +1,28 @@
++/* gcallbacks-private.h: callbacks for functions that pass user data, which
++ * call a function that takes none
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++#ifndef __G_CALLBACKS_PRIVATE_H__
++#define __G_CALLBACKS_PRIVATE_H__
++
++#include "gtypes.h"
++
++/* A GFunc; user_data is a GDestroyNotify */
++static inline void
++_g_call_destroy_notify (gpointer data,
++                        gpointer user_data)
++{
++  ((GDestroyNotify) user_data) (data);
++}
++
++/* A GCompareDataFunc; user_data is a GCompareFunc */
++static inline gint
++_g_call_compare_func (gconstpointer a,
++                      gconstpointer b,
++                      gpointer      user_data)
++{
++  return ((GCompareFunc) user_data) (a, b);
++}
++
++#endif /* __G_CALLBACKS_PRIVATE_H__ */
+diff --git a/glib/giounix.c b/glib/giounix.c
+index a5b8605..e3c641b 100644
+--- a/glib/giounix.c
++++ b/glib/giounix.c
+@@ -209,6 +209,15 @@ g_io_unix_read (GIOChannel *channel,
+ #endif
+ #ifdef EAGAIN
+           case EAGAIN:
++#ifdef __EMSCRIPTEN__
++            /* Pipes to other Workers never block in read(): do it here. */
++            if (!(fcntl (unix_channel->fd, F_GETFL) & O_NONBLOCK))
++              {
++                GPollFD pfd = { unix_channel->fd, G_IO_IN, 0 };
++                g_poll (&pfd, 1, -1);
++                goto retry;
++              }
++#endif
+             return G_IO_STATUS_AGAIN;
+ #endif
+           default:
+diff --git a/glib/glib-unix.c b/glib/glib-unix.c
+index 24a20df..30bd8e4 100644
+--- a/glib/glib-unix.c
++++ b/glib/glib-unix.c
+@@ -1007,6 +1007,11 @@ g_unix_fd_query_path (int      fd,
+                "g_unix_fd_query_path() not supported on HURD");
+   return NULL;
+ #else
+-  #error "g_unix_fd_query_path() not supported on this platform"
++  #if defined (__EMSCRIPTEN__)
++  g_set_error_literal (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS, "Not supported");
++  return NULL;
++#else
++#error "g_unix_fd_query_path() not supported on this platform"
++#endif
+ #endif
+ }
+diff --git a/glib/glist.c b/glib/glist.c
+index 8ba2f84..075895c 100644
+--- a/glib/glist.c
++++ b/glib/glist.c
+@@ -30,6 +30,7 @@
+ 
+ #include "config.h"
+ 
++#include "gcallbacks-private.h"
+ #include "glist.h"
+ #include "gslice.h"
+ #include "gmessages.h"
+@@ -159,7 +160,7 @@ void
+ g_list_free_full (GList          *list,
+                   GDestroyNotify  free_func)
+ {
+-  g_list_foreach (list, (GFunc) free_func, NULL);
++  g_list_foreach (list, _g_call_destroy_notify, (gpointer) free_func);
+   g_list_free (list);
+ }
+ 
+@@ -1013,7 +1014,7 @@ g_list_foreach (GList    *list,
+ static GList*
+ g_list_insert_sorted_real (GList    *list,
+                            gpointer  data,
+-                           GFunc     func,
++                           GCompareDataFunc func,
+                            gpointer  user_data)
+ {
+   GList *tmp_list = list;
+@@ -1029,13 +1030,13 @@ g_list_insert_sorted_real (GList    *list,
+       return new_list;
+     }
+   
+-  cmp = ((GCompareDataFunc) func) (data, tmp_list->data, user_data);
++  cmp = func (data, tmp_list->data, user_data);
+ 
+   while ((tmp_list->next) && (cmp > 0))
+     {
+       tmp_list = tmp_list->next;
+ 
+-      cmp = ((GCompareDataFunc) func) (data, tmp_list->data, user_data);
++      cmp = func (data, tmp_list->data, user_data);
+     }
+ 
+   new_list = _g_list_alloc0 ();
+@@ -1086,7 +1087,7 @@ g_list_insert_sorted (GList        *list,
+                       gpointer      data,
+                       GCompareFunc  func)
+ {
+-  return g_list_insert_sorted_real (list, data, (GFunc) func, NULL);
++  return g_list_insert_sorted_real (list, data, _g_call_compare_func, (gpointer) func);
+ }
+ 
+ /**
+@@ -1117,13 +1118,13 @@ g_list_insert_sorted_with_data (GList            *list,
+                                 GCompareDataFunc  func,
+                                 gpointer          user_data)
+ {
+-  return g_list_insert_sorted_real (list, data, (GFunc) func, user_data);
++  return g_list_insert_sorted_real (list, data, func, user_data);
+ }
+ 
+ static GList *
+ g_list_sort_merge (GList     *l1, 
+                    GList     *l2,
+-                   GFunc     compare_func,
++                   GCompareDataFunc compare_func,
+                    gpointer  user_data)
+ {
+   GList list, *l, *lprev;
+@@ -1134,7 +1135,7 @@ g_list_sort_merge (GList     *l1,
+ 
+   while (l1 && l2)
+     {
+-      cmp = ((GCompareDataFunc) compare_func) (l1->data, l2->data, user_data);
++      cmp = compare_func (l1->data, l2->data, user_data);
+ 
+       if (cmp <= 0)
+         {
+@@ -1158,7 +1159,7 @@ g_list_sort_merge (GList     *l1,
+ 
+ static GList * 
+ g_list_sort_real (GList    *list,
+-                  GFunc     compare_func,
++                  GCompareDataFunc compare_func,
+                   gpointer  user_data)
+ {
+   GList *l1, *l2;
+@@ -1217,7 +1218,7 @@ GList *
+ g_list_sort (GList        *list,
+              GCompareFunc  compare_func)
+ {
+-  return g_list_sort_real (list, (GFunc) compare_func, NULL);
++  return g_list_sort_real (list, _g_call_compare_func, (gpointer) compare_func);
+ }
+ 
+ /**
+@@ -1250,7 +1251,7 @@ g_list_sort_with_data (GList            *list,
+                        GCompareDataFunc  compare_func,
+                        gpointer          user_data)
+ {
+-  return g_list_sort_real (list, (GFunc) compare_func, user_data);
++  return g_list_sort_real (list, compare_func, user_data);
+ }
+ 
+ /**
+diff --git a/glib/gmain.c b/glib/gmain.c
+index 94dcb7c..da3d3ea 100644
+--- a/glib/gmain.c
++++ b/glib/gmain.c
+@@ -4820,7 +4820,7 @@ g_main_context_poll_unlocked (GMainContext *context,
+ #endif
+       poll_func = context->poll_func;
+ 
+-#if defined(HAVE_PPOLL) && defined(HAVE_POLL)
++#if defined(HAVE_PPOLL) && defined(HAVE_POLL) && !defined(__EMSCRIPTEN__) /* must reach gw_poll() */
+       if (poll_func == g_poll)
+         {
+           struct timespec spec;
+@@ -6805,6 +6805,12 @@ g_get_worker_context (void)
+ 
+   if (g_once_init_enter (&initialised))
+     {
++#ifdef __EMSCRIPTEN__
++      /* No worker thread: its sources are served by the main loop. */
++      glib_worker_context = g_main_context_ref (g_main_context_default ());
++      g_once_init_leave (&initialised, TRUE);
++      return glib_worker_context;
++#endif
+       /* mask all signals in the worker thread */
+ #ifdef G_OS_UNIX
+       sigset_t prev_mask;
+diff --git a/glib/gpoll.c b/glib/gpoll.c
+index 686f236..65ad657 100644
+--- a/glib/gpoll.c
++++ b/glib/gpoll.c
+@@ -60,6 +60,9 @@
+ #ifdef HAVE_SYS_TIME_H
+ #include <sys/time.h>
+ #endif /* HAVE_SYS_TIME_H */
++#ifdef __EMSCRIPTEN__
++#define HAVE_POLL 1
++#endif
+ #ifdef HAVE_POLL
+ #  include <poll.h>
+ 
+@@ -123,12 +126,26 @@ extern gboolean _g_main_poll_debug;
+  *
+  * Since: 2.20
+  **/
++#ifdef __EMSCRIPTEN__
++/* Overridden by the web runtime, which suspends the wasm stack until an
++ * event, pipe data or the timeout arrives. */
++__attribute__((weak)) int
++gw_poll (struct pollfd *fds, unsigned int nfds, int timeout)
++{
++  return poll (fds, nfds, timeout);
++}
++#endif
++
+ gint
+ g_poll (GPollFD *fds,
+ 	guint    nfds,
+ 	gint     timeout)
+ {
++#ifdef __EMSCRIPTEN__
++  return gw_poll ((struct pollfd *)fds, nfds, timeout);
++#else
+   return poll ((struct pollfd *)fds, nfds, timeout);
++#endif
+ }
+ 
+ #else	/* !HAVE_POLL */
+diff --git a/glib/gqueue.c b/glib/gqueue.c
+index 07805ff..62885ad 100644
+--- a/glib/gqueue.c
++++ b/glib/gqueue.c
+@@ -26,6 +26,7 @@
+ 
+ #include "config.h"
+ 
++#include "gcallbacks-private.h"
+ #include "gqueue.h"
+ 
+ #include "gtestutils.h"
+@@ -81,7 +82,7 @@ void
+ g_queue_free_full (GQueue        *queue,
+                   GDestroyNotify  free_func)
+ {
+-  g_queue_foreach (queue, (GFunc) free_func, NULL);
++  g_queue_foreach (queue, _g_call_destroy_notify, (gpointer) free_func);
+   g_queue_free (queue);
+ }
+ 
+@@ -140,7 +141,7 @@ g_queue_clear_full (GQueue          *queue,
+   g_return_if_fail (queue != NULL);
+ 
+   if (free_func != NULL)
+-    g_queue_foreach (queue, (GFunc) free_func, NULL);
++    g_queue_foreach (queue, _g_call_destroy_notify, (gpointer) free_func);
+ 
+   g_queue_clear (queue);
+ }
+diff --git a/glib/gslist.c b/glib/gslist.c
+index 4ca7338..376605a 100644
+--- a/glib/gslist.c
++++ b/glib/gslist.c
+@@ -30,6 +30,7 @@
+ 
+ #include "config.h"
+ 
++#include "gcallbacks-private.h"
+ #include "gslist.h"
+ 
+ #include "gtestutils.h"
+@@ -146,7 +147,7 @@ void
+ g_slist_free_full (GSList         *list,
+ 		   GDestroyNotify  free_func)
+ {
+-  g_slist_foreach (list, (GFunc) free_func, NULL);
++  g_slist_foreach (list, _g_call_destroy_notify, (gpointer) free_func);
+   g_slist_free (list);
+ }
+ 
+@@ -842,7 +843,7 @@ g_slist_foreach (GSList   *list,
+ static GSList*
+ g_slist_insert_sorted_real (GSList   *list,
+                             gpointer  data,
+-                            GFunc     func,
++                            GCompareDataFunc func,
+                             gpointer  user_data)
+ {
+   GSList *tmp_list = list;
+@@ -860,14 +861,14 @@ g_slist_insert_sorted_real (GSList   *list,
+       return new_list;
+     }
+ 
+-  cmp = ((GCompareDataFunc) func) (data, tmp_list->data, user_data);
++  cmp = func (data, tmp_list->data, user_data);
+ 
+   while ((tmp_list->next) && (cmp > 0))
+     {
+       prev_list = tmp_list;
+       tmp_list = tmp_list->next;
+ 
+-      cmp = ((GCompareDataFunc) func) (data, tmp_list->data, user_data);
++      cmp = func (data, tmp_list->data, user_data);
+     }
+ 
+   new_list = _g_slist_alloc ();
+@@ -911,7 +912,7 @@ g_slist_insert_sorted (GSList       *list,
+                        gpointer      data,
+                        GCompareFunc  func)
+ {
+-  return g_slist_insert_sorted_real (list, data, (GFunc) func, NULL);
++  return g_slist_insert_sorted_real (list, data, _g_call_compare_func, (gpointer) func);
+ }
+ 
+ /**
+@@ -936,13 +937,13 @@ g_slist_insert_sorted_with_data (GSList           *list,
+                                  GCompareDataFunc  func,
+                                  gpointer          user_data)
+ {
+-  return g_slist_insert_sorted_real (list, data, (GFunc) func, user_data);
++  return g_slist_insert_sorted_real (list, data, func, user_data);
+ }
+ 
+ static GSList *
+ g_slist_sort_merge (GSList   *l1,
+                     GSList   *l2,
+-                    GFunc     compare_func,
++                    GCompareDataFunc compare_func,
+                     gpointer  user_data)
+ {
+   GSList list, *l;
+@@ -952,7 +953,7 @@ g_slist_sort_merge (GSList   *l1,
+ 
+   while (l1 && l2)
+     {
+-      cmp = ((GCompareDataFunc) compare_func) (l1->data, l2->data, user_data);
++      cmp = compare_func (l1->data, l2->data, user_data);
+ 
+       if (cmp <= 0)
+         {
+@@ -972,7 +973,7 @@ g_slist_sort_merge (GSList   *l1,
+ 
+ static GSList *
+ g_slist_sort_real (GSList   *list,
+-                   GFunc     compare_func,
++                   GCompareDataFunc compare_func,
+                    gpointer  user_data)
+ {
+   GSList *l1, *l2;
+@@ -1018,7 +1019,7 @@ GSList *
+ g_slist_sort (GSList       *list,
+               GCompareFunc  compare_func)
+ {
+-  return g_slist_sort_real (list, (GFunc) compare_func, NULL);
++  return g_slist_sort_real (list, _g_call_compare_func, (gpointer) compare_func);
+ }
+ 
+ /**
+@@ -1036,7 +1037,7 @@ g_slist_sort_with_data (GSList           *list,
+                         GCompareDataFunc  compare_func,
+                         gpointer          user_data)
+ {
+-  return g_slist_sort_real (list, (GFunc) compare_func, user_data);
++  return g_slist_sort_real (list, compare_func, user_data);
+ }
+ 
+ /**
+diff --git a/glib/gtester.c b/glib/gtester.c
+index 24f84f6..43ba9c5 100644
+--- a/glib/gtester.c
++++ b/glib/gtester.c
+@@ -290,6 +290,13 @@ unset_cloexec_fdp (gpointer fdp_data)
+   while (r < 0 && errno == EINTR);
+ }
+ 
++static void
++g_free_cb (gpointer mem,
++           gpointer unused)
++{
++  g_free (mem);
++}
++
+ static gboolean
+ launch_test_binary (const char *binary,
+                     guint       skip_tests)
+@@ -386,7 +393,7 @@ launch_test_binary (const char *binary,
+                             NULL,       /* standard_output */
+                             NULL,       /* standard_error */
+                             &error);
+-  g_slist_foreach (free_list, (void(*)(void*,void*)) g_free, NULL);
++  g_slist_foreach (free_list, (void(*)(void*,void*)) g_free_cb, NULL);
+   g_slist_free (free_list);
+   free_list = NULL;
+   close (report_pipe[1]);
+diff --git a/glib/gtestutils.c b/glib/gtestutils.c
+index 867604d..537568d 100644
+--- a/glib/gtestutils.c
++++ b/glib/gtestutils.c
+@@ -2806,6 +2806,54 @@ g_test_set_nonfatal_assertions (void)
+  * Since: 2.28
+  */
+ 
++/* A test without a fixture: calls the function through its own type. */
++typedef struct
++{
++  GTestFunc       func;
++  GTestDataFunc   data_func;
++  gpointer        data;
++  GDestroyNotify  data_free_func;
++} SimpleTest;
++
++static SimpleTest *
++simple_test_new (GTestFunc       func,
++                 GTestDataFunc   data_func,
++                 gpointer        data,
++                 GDestroyNotify  data_free_func)
++{
++  SimpleTest *test = g_new (SimpleTest, 1);
++
++  test->func = func;
++  test->data_func = data_func;
++  test->data = data;
++  test->data_free_func = data_free_func;
++
++  return test;
++}
++
++static void
++simple_test_run (gpointer      fixture,
++                 gconstpointer test_data)
++{
++  const SimpleTest *test = test_data;
++
++  if (test->func)
++    test->func ();
++  else
++    test->data_func (test->data);
++}
++
++static void
++simple_test_free (gpointer      fixture,
++                  gconstpointer test_data)
++{
++  const SimpleTest *test = test_data;
++
++  if (test->data_free_func)
++    test->data_free_func (test->data);
++  g_free ((gpointer) test);
++}
++
+ /**
+  * g_test_add_func:
+  * @testpath: a /-separated name for the test
+@@ -2835,7 +2883,7 @@ g_test_add_func (const char *testpath,
+   g_return_if_fail (testpath != NULL);
+   g_return_if_fail (testpath[0] == '/');
+   g_return_if_fail (test_func != NULL);
+-  g_test_add_vtable (testpath, 0, NULL, NULL, (GTestFixtureFunc) test_func, NULL);
++  g_test_add_vtable (testpath, 0, simple_test_new (test_func, NULL, NULL, NULL), NULL, simple_test_run, simple_test_free);
+ }
+ 
+ /**
+@@ -2881,7 +2929,7 @@ g_test_add_data_func (const char     *testpath,
+   g_return_if_fail (testpath[0] == '/');
+   g_return_if_fail (test_func != NULL);
+ 
+-  g_test_add_vtable (testpath, 0, test_data, NULL, (GTestFixtureFunc) test_func, NULL);
++  g_test_add_vtable (testpath, 0, simple_test_new (NULL, test_func, (gpointer) test_data, NULL), NULL, simple_test_run, simple_test_free);
+ }
+ 
+ /**
+@@ -2908,9 +2956,7 @@ g_test_add_data_func_full (const char     *testpath,
+   g_return_if_fail (testpath[0] == '/');
+   g_return_if_fail (test_func != NULL);
+ 
+-  g_test_add_vtable (testpath, 0, test_data, NULL,
+-                     (GTestFixtureFunc) test_func,
+-                     (GTestFixtureFunc) data_free_func);
++  g_test_add_vtable (testpath, 0, simple_test_new (NULL, test_func, test_data, data_free_func), NULL, simple_test_run, simple_test_free);
+ }
+ 
+ static gboolean
+diff --git a/glib/gthread-posix.c b/glib/gthread-posix.c
+index 9c90202..3ce99b5 100644
+--- a/glib/gthread-posix.c
++++ b/glib/gthread-posix.c
+@@ -43,6 +43,12 @@
+ 
+ #include "gthread.h"
+ 
++#ifdef __EMSCRIPTEN__
++#undef HAVE_PTHREAD_GETNAME_NP
++#undef HAVE_PTHREAD_SETNAME_NP_WITH_TID
++#undef HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID
++#endif
++
+ #include "gmain.h"
+ #include "gmessages.h"
+ #include "gslice.h"
+@@ -759,6 +765,17 @@ g_system_thread_new (GThreadFunc proxy,
+     }
+ #endif /* HAVE_PTHREAD_ATTR_SETINHERITSCHED */
+ 
++#ifdef __EMSCRIPTEN__
++  /* Single-threaded build: run the thread function to completion right here.
++   * Long-lived worker threads must be avoided by the callers. */
++  posix_check_cmd (pthread_attr_destroy (&attr));
++  g_mutex_init (&thread->lock);
++  thread->joined = TRUE;
++  proxy (thread);
++  g_thread_unref ((GThread *) thread);
++  return (GRealThread *) thread;
++#endif
++
+   ret = pthread_create (&thread->system_thread, &attr, (void* (*)(void*))proxy, thread);
+ 
+   posix_check_cmd (pthread_attr_destroy (&attr));
+diff --git a/glib/gthread.c b/glib/gthread.c
+index 8354c01..11811e3 100644
+--- a/glib/gthread.c
++++ b/glib/gthread.c
+@@ -878,6 +878,10 @@ gpointer
+ g_thread_proxy (gpointer data)
+ {
+   GRealThread* thread = data;
++#ifdef __EMSCRIPTEN__
++  /* No real threads: we are running inline on the creator's stack. */
++  gpointer creator = g_private_get (&g_thread_specific_private);
++#endif
+ 
+   g_assert (data);
+   g_private_set (&g_thread_specific_private, data);
+@@ -892,6 +896,10 @@ g_thread_proxy (gpointer data)
+ 
+   thread->retval = thread->thread.func (thread->thread.data);
+ 
++#ifdef __EMSCRIPTEN__
++  g_private_set (&g_thread_specific_private, creator);
++#endif
++
+   return NULL;
+ }
+ 
+diff --git a/glib/gthreadpool.c b/glib/gthreadpool.c
+index 8441b9d..81524f2 100644
+--- a/glib/gthreadpool.c
++++ b/glib/gthreadpool.c
+@@ -416,6 +416,10 @@ static gboolean
+ g_thread_pool_start_thread (GRealThreadPool  *pool,
+                             GError          **error)
+ {
++#ifdef __EMSCRIPTEN__
++  /* A pool thread never returns, and here it would run on our own stack. */
++  return TRUE;
++#endif
+   gboolean success = FALSE;
+ 
+   if (pool->max_threads != -1 && pool->num_threads >= (guint) pool->max_threads)
+@@ -603,6 +607,11 @@ g_thread_pool_new_full (GFunc           func,
+   retval->sort_func = NULL;
+   retval->sort_user_data = NULL;
+ 
++#ifdef __EMSCRIPTEN__
++  /* Tasks run inline in g_thread_pool_push(), so there is nothing to start. */
++  return (GThreadPool*) retval;
++#endif
++
+   G_LOCK (init);
+   if (!unused_thread_queue)
+       unused_thread_queue = g_async_queue_new ();
+@@ -713,6 +722,12 @@ g_thread_pool_push (GThreadPool  *pool,
+   g_return_val_if_fail (real, FALSE);
+   g_return_val_if_fail (real->running, FALSE);
+ 
++#ifdef __EMSCRIPTEN__
++  /* Single-threaded build: a task runs as soon as it is pushed. */
++  real->pool.func (data, real->pool.user_data);
++  return TRUE;
++#endif
++
+   result = TRUE;
+ 
+   g_async_queue_lock (real->queue);
+diff --git a/glib/gtree.c b/glib/gtree.c
+index 087094b..3f036ad 100644
+--- a/glib/gtree.c
++++ b/glib/gtree.c
+@@ -30,6 +30,7 @@
+ 
+ #include "config.h"
+ 
++#include "gcallbacks-private.h"
+ #include "gtree.h"
+ 
+ #include "gatomic.h"
+@@ -136,7 +137,7 @@ g_tree_new (GCompareFunc key_compare_func)
+ {
+   g_return_val_if_fail (key_compare_func != NULL, NULL);
+ 
+-  return g_tree_new_full ((GCompareDataFunc) key_compare_func, NULL,
++  return g_tree_new_full (_g_call_compare_func, (gpointer) key_compare_func,
+                           NULL, NULL);
+ }
+ 
+diff --git a/gmodule/gmodule-dl.c b/gmodule/gmodule-dl.c
+index ad5094d..6bdcf6e 100644
+--- a/gmodule/gmodule-dl.c
++++ b/gmodule/gmodule-dl.c
+@@ -163,9 +163,39 @@ _g_module_open (const gchar *file_name,
+   return handle;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* Statically linked program: symbols that must be found by name come from a
++ * sorted table generated at link time. */
++typedef struct { const char *name; void *symbol; } GwSymbol;
++__attribute__((weak)) const GwSymbol gw_symtab[1] = { { NULL, NULL } };
++__attribute__((weak)) const unsigned gw_symtab_len = 0;
++#define GW_SELF ((gpointer) &gw_symtab_len)
++
++static gpointer
++gw_lookup_symbol (const char *name)
++{
++  int lo = 0, hi = (int) gw_symtab_len - 1;
++
++  while (lo <= hi)
++    {
++      int mid = (lo + hi) / 2, c = strcmp (name, gw_symtab[mid].name);
++      if (c == 0)
++        return gw_symtab[mid].symbol;
++      if (c < 0)
++        hi = mid - 1;
++      else
++        lo = mid + 1;
++    }
++  return NULL;
++}
++#endif
++
+ static gpointer
+ _g_module_self (void)
+ {
++#ifdef __EMSCRIPTEN__
++  return GW_SELF;
++#endif
+   gpointer handle;
+   
+   /* to query symbols from the program itself, special link options
+@@ -195,6 +225,10 @@ _g_module_self (void)
+ static void
+ _g_module_close (gpointer handle)
+ {
++#ifdef __EMSCRIPTEN__
++  if (handle == GW_SELF)
++    return;
++#endif
+ #if defined(__ANDROID__) || defined(__NetBSD__)
+   if (handle != RTLD_DEFAULT)
+ #endif
+@@ -287,6 +321,16 @@ _g_module_symbol (gpointer     handle,
+   gpointer p;
+   const gchar *msg;
+ 
++#ifdef __EMSCRIPTEN__
++  if (handle == GW_SELF)
++    {
++      p = gw_lookup_symbol (symbol_name);
++      if (!p)
++        g_module_set_error ("symbol not found");
++      return p;
++    }
++#endif
++
+   lock_dlerror ();
+   fetch_dlerror (FALSE);
+   p = dlsym (handle, symbol_name);
+diff --git a/gobject/gbinding.c b/gobject/gbinding.c
+index aef2376..7ecae34 100644
+--- a/gobject/gbinding.c
++++ b/gobject/gbinding.c
+@@ -173,7 +173,7 @@ binding_context_clear (BindingContext *context)
+ }
+ 
+ static void
+-binding_context_unref (BindingContext *context)
++binding_context_unref (BindingContext *context, gpointer unused)
+ {
+   g_atomic_rc_box_release_full (context, (GDestroyNotify) binding_context_clear);
+ }
+@@ -315,7 +315,7 @@ unbind_internal_locked (BindingContext *context, GBinding *binding, GObject *sou
+           g_signal_handler_disconnect (source, binding->source_notify);
+ 
+           g_object_weak_unref (source, weak_unbind, context);
+-          binding_context_unref (context);
++          binding_context_unref (context, NULL);
+ 
+           binding->source_notify = 0;
+         }
+@@ -342,7 +342,7 @@ unbind_internal_locked (BindingContext *context, GBinding *binding, GObject *sou
+       if (binding->target_weak_notify_installed)
+         {
+           g_object_weak_unref (target, weak_unbind, context);
+-          binding_context_unref (context);
++          binding_context_unref (context, NULL);
+           binding->target_weak_notify_installed = FALSE;
+         }
+     }
+@@ -376,7 +376,7 @@ weak_unbind (gpointer  user_data,
+   if (!binding)
+     {
+       /* The binding was already destroyed before so there's nothing to do */
+-      binding_context_unref (context);
++      binding_context_unref (context, NULL);
+       return;
+     }
+ 
+@@ -432,7 +432,7 @@ weak_unbind (gpointer  user_data,
+     g_object_unref (binding);
+ 
+   /* Each weak notify owns a reference to the binding context. */
+-  binding_context_unref (context);
++  binding_context_unref (context, NULL);
+ }
+ 
+ static gboolean
+@@ -668,7 +668,7 @@ g_binding_finalize (GObject *gobject)
+ 
+   g_binding_unbind_internal (binding, FALSE);
+ 
+-  binding_context_unref (binding->context);
++  binding_context_unref (binding->context, NULL);
+ 
+   g_mutex_clear (&binding->unbind_lock);
+ 
+diff --git a/gobject/gclosure.c b/gobject/gclosure.c
+index cefa845..659f042 100644
+--- a/gobject/gclosure.c
++++ b/gobject/gclosure.c
+@@ -1099,6 +1099,24 @@ g_cclosure_new_swap (GCallback      callback_func,
+   return closure;
+ }
+ 
++/* Functions in class and interface structures and class handlers take the
++ * instance and the arguments, but no user data. The marshallers for signal
++ * handlers always pass it, so these have a marshaller of their own. */
++static void cclosure_marshal_ffi    (GClosure     *closure,
++                                     GValue       *return_gvalue,
++                                     guint         n_param_values,
++                                     const GValue *param_values,
++                                     gpointer      callback,
++                                     gboolean      pass_data);
++static void cclosure_marshal_ffi_va (GClosure     *closure,
++                                     GValue       *return_value,
++                                     gpointer      instance,
++                                     va_list       args_list,
++                                     gpointer      callback,
++                                     int           n_params,
++                                     GType        *param_types,
++                                     gboolean      pass_data);
++
+ static void
+ g_type_class_meta_marshal (GClosure       *closure,
+ 			   GValue /*out*/ *return_value,
+@@ -1115,11 +1133,10 @@ g_type_class_meta_marshal (GClosure       *closure,
+   class = G_TYPE_INSTANCE_GET_CLASS (g_value_peek_pointer (param_values + 0), itype, GTypeClass);
+   callback = G_STRUCT_MEMBER (gpointer, class, offset);
+   if (callback)
+-    closure->marshal (closure,
+-		      return_value,
+-		      n_param_values, param_values,
+-		      invocation_hint,
+-		      callback);
++    cclosure_marshal_ffi (closure,
++			  return_value,
++			  n_param_values, param_values,
++			  callback, FALSE);
+ }
+ 
+ static void
+@@ -1131,23 +1148,20 @@ g_type_class_meta_marshalv (GClosure *closure,
+ 			    int       n_params,
+ 			    GType    *param_types)
+ {
+-  GRealClosure *real_closure;
+   GTypeClass *class;
+   gpointer callback;
+   /* GType itype = (GType) closure->data; */
+   guint offset = GPOINTER_TO_UINT (marshal_data);
+ 
+-  real_closure = G_REAL_CLOSURE (closure);
+-
+   class = G_TYPE_INSTANCE_GET_CLASS (instance, itype, GTypeClass);
+   callback = G_STRUCT_MEMBER (gpointer, class, offset);
+   if (callback)
+-    real_closure->va_marshal (closure,
+-			      return_value,
+-			      instance, args,
+-			      callback,
+-			      n_params,
+-			      param_types);
++    cclosure_marshal_ffi_va (closure,
++			     return_value,
++			     instance, args,
++			     callback,
++			     n_params, param_types,
++			     FALSE);
+ }
+ 
+ static void
+@@ -1166,11 +1180,10 @@ g_type_iface_meta_marshal (GClosure       *closure,
+   class = G_TYPE_INSTANCE_GET_INTERFACE (g_value_peek_pointer (param_values + 0), itype, GTypeClass);
+   callback = G_STRUCT_MEMBER (gpointer, class, offset);
+   if (callback)
+-    closure->marshal (closure,
+-		      return_value,
+-		      n_param_values, param_values,
+-		      invocation_hint,
+-		      callback);
++    cclosure_marshal_ffi (closure,
++			  return_value,
++			  n_param_values, param_values,
++			  callback, FALSE);
+ }
+ 
+ gboolean
+@@ -1221,23 +1234,56 @@ g_type_iface_meta_marshalv (GClosure *closure,
+ 			    int       n_params,
+ 			    GType    *param_types)
+ {
+-  GRealClosure *real_closure;
+   GTypeClass *class;
+   gpointer callback;
+   GType itype = (GType) closure->data;
+   guint offset = GPOINTER_TO_UINT (marshal_data);
+ 
+-  real_closure = G_REAL_CLOSURE (closure);
+-
+   class = G_TYPE_INSTANCE_GET_INTERFACE (instance, itype, GTypeClass);
+   callback = G_STRUCT_MEMBER (gpointer, class, offset);
+   if (callback)
+-    real_closure->va_marshal (closure,
+-			      return_value,
+-			      instance, args,
+-			      callback,
+-			      n_params,
+-			      param_types);
++    cclosure_marshal_ffi_va (closure,
++			     return_value,
++			     instance, args,
++			     callback,
++			     n_params, param_types,
++			     FALSE);
++}
++
++static void
++class_handler_meta_marshal (GClosure       *closure,
++			    GValue /*out*/ *return_value,
++			    guint           n_param_values,
++			    const GValue   *param_values,
++			    gpointer        invocation_hint,
++			    gpointer        marshal_data)
++{
++  cclosure_marshal_ffi (closure, return_value, n_param_values, param_values, marshal_data, FALSE);
++}
++
++static void
++class_handler_meta_marshalv (GClosure *closure,
++			     GValue   *return_value,
++			     gpointer  instance,
++			     va_list   args,
++			     gpointer  marshal_data,
++			     int       n_params,
++			     GType    *param_types)
++{
++  cclosure_marshal_ffi_va (closure, return_value, instance, args, marshal_data, n_params, param_types, FALSE);
++}
++
++/* The closure of g_signal_new_class_handler() and
++ * g_signal_override_class_handler(): calls @class_handler without user data. */
++GClosure*
++_g_cclosure_new_class_handler (GCallback class_handler)
++{
++  GClosure *closure = g_cclosure_new (class_handler, NULL, NULL);
++
++  g_closure_set_meta_marshal (closure, (gpointer) class_handler, class_handler_meta_marshal);
++  g_closure_set_meta_va_marshal (closure, class_handler_meta_marshalv);
++
++  return closure;
+ }
+ 
+ /**
+@@ -1557,6 +1603,18 @@ g_cclosure_marshal_generic (GClosure     *closure,
+                             const GValue *param_values,
+                             gpointer      invocation_hint,
+                             gpointer      marshal_data)
++{
++  cclosure_marshal_ffi (closure, return_gvalue, n_param_values, param_values,
++                        marshal_data ? marshal_data : ((GCClosure*) closure)->callback, TRUE);
++}
++
++static void
++cclosure_marshal_ffi (GClosure     *closure,
++                      GValue       *return_gvalue,
++                      guint         n_param_values,
++                      const GValue *param_values,
++                      gpointer      callback,
++                      gboolean      pass_data)
+ {
+   ffi_type *rtype;
+   void *rvalue;
+@@ -1565,7 +1623,6 @@ g_cclosure_marshal_generic (GClosure     *closure,
+   void **args;
+   size_t i;
+   ffi_cif cif;
+-  GCClosure *cc = (GCClosure*) closure;
+   gint *enum_tmpval;
+   gboolean tmpval_used = FALSE;
+ 
+@@ -1618,12 +1675,15 @@ g_cclosure_marshal_generic (GClosure     *closure,
+                                      &tmpval_used);
+     }
+ 
++  if (!pass_data)
++    n_args--;
++
+   g_assert (n_args <= UINT_MAX);
+ 
+   if (ffi_prep_cif (&cif, FFI_DEFAULT_ABI, (unsigned int) n_args, rtype, atypes) != FFI_OK)
+     return;
+ 
+-  ffi_call (&cif, marshal_data ? marshal_data : cc->callback, rvalue, args);
++  ffi_call (&cif, callback, rvalue, args);
+ 
+   if (return_gvalue && G_VALUE_TYPE (return_gvalue))
+     value_from_ffi_type (return_gvalue, rvalue);
+@@ -1658,6 +1718,21 @@ g_cclosure_marshal_generic_va (GClosure *closure,
+ 			       gpointer  marshal_data,
+ 			       int       n_params,
+ 			       GType    *param_types)
++{
++  cclosure_marshal_ffi_va (closure, return_value, instance, args_list,
++                           marshal_data ? marshal_data : ((GCClosure*) closure)->callback,
++                           n_params, param_types, TRUE);
++}
++
++static void
++cclosure_marshal_ffi_va (GClosure     *closure,
++                         GValue       *return_value,
++                         gpointer      instance,
++                         va_list       args_list,
++                         gpointer      callback,
++                         int           n_params,
++                         GType        *param_types,
++                         gboolean      pass_data)
+ {
+   ffi_type *rtype;
+   void *rvalue;
+@@ -1668,7 +1743,6 @@ g_cclosure_marshal_generic_va (GClosure *closure,
+   va_arg_storage *storage;
+   size_t i;
+   ffi_cif cif;
+-  GCClosure *cc = (GCClosure*) closure;
+   gint *enum_tmpval;
+   gboolean tmpval_used = FALSE;
+   va_list args_copy;
+@@ -1739,12 +1813,15 @@ g_cclosure_marshal_generic_va (GClosure *closure,
+ 
+   va_end (args_copy);
+ 
++  if (!pass_data)
++    n_args--;
++
+   g_assert (n_args <= UINT_MAX);
+ 
+   if (ffi_prep_cif (&cif, FFI_DEFAULT_ABI, (unsigned int) n_args, rtype, atypes) != FFI_OK)
+     return;
+ 
+-  ffi_call (&cif, marshal_data ? marshal_data : cc->callback, rvalue, args);
++  ffi_call (&cif, callback, rvalue, args);
+ 
+   /* Unbox non-primitive arguments */
+   for (i = 0; i < unsigned_n_params; i++)
+diff --git a/gobject/gobject.c b/gobject/gobject.c
+index cfd2a56..a6455c8 100644
+--- a/gobject/gobject.c
++++ b/gobject/gobject.c
+@@ -149,7 +149,7 @@ G_STATIC_ASSERT(G_STRUCT_OFFSET(GObject, qdata) == G_STRUCT_OFFSET(GObjectReal,
+ /* --- prototypes --- */
+ static void	g_object_base_class_init		(GObjectClass	*class);
+ static void	g_object_base_class_finalize		(GObjectClass	*class);
+-static void	g_object_do_class_init			(GObjectClass	*class);
++static void	g_object_do_class_init			(GObjectClass	*class, gpointer unused);
+ static void	g_object_init				(GObject	*object,
+ 							 GObjectClass	*class);
+ static GObject*	g_object_constructor			(GType                  type,
+@@ -1025,7 +1025,7 @@ g_object_base_class_finalize (GObjectClass *class)
+ }
+ 
+ static void
+-g_object_do_class_init (GObjectClass *class)
++g_object_do_class_init (GObjectClass *class, gpointer unused)
+ {
+   quark_closure_array = g_quark_from_static_string ("GObject-closure-array");
+   quark_weak_notifies = g_quark_from_static_string ("GObject-weak-notifies");
+@@ -4075,6 +4075,13 @@ g_object_weak_release_all (GObject *object, gboolean release_all)
+     }
+ }
+ 
++static void
++g_nullify_pointer_cb (gpointer *nullify_location,
++                      gpointer unused)
++{
++  g_nullify_pointer (nullify_location);
++}
++
+ /**
+  * g_object_add_weak_pointer: (skip)
+  * @object: The object that should be weak referenced.
+@@ -4099,7 +4106,7 @@ g_object_add_weak_pointer (GObject  *object,
+   g_return_if_fail (weak_pointer_location != NULL);
+ 
+   g_object_weak_ref (object, 
+-                     (GWeakNotify) g_nullify_pointer, 
++                     (GWeakNotify) g_nullify_pointer_cb, 
+                      weak_pointer_location);
+ }
+ 
+@@ -4121,7 +4128,7 @@ g_object_remove_weak_pointer (GObject  *object,
+   g_return_if_fail (weak_pointer_location != NULL);
+ 
+   g_object_weak_unref (object, 
+-                       (GWeakNotify) g_nullify_pointer, 
++                       (GWeakNotify) g_nullify_pointer_cb, 
+                        weak_pointer_location);
+ }
+ 
+@@ -5739,6 +5746,20 @@ g_object_watch_closure_cb (gpointer *data,
+   return NULL;
+ }
+ 
++static void
++g_object_ref_cb (gpointer _object,
++                 gpointer unused)
++{
++  g_object_ref (_object);
++}
++
++static void
++g_object_unref_cb (gpointer _object,
++                   gpointer unused)
++{
++  g_object_unref (_object);
++}
++
+ /**
+  * g_object_watch_closure:
+  * @object: #GObject restricting lifetime of @closure
+@@ -5766,8 +5787,8 @@ g_object_watch_closure (GObject  *object,
+ 
+   g_closure_add_invalidate_notifier (closure, object, object_remove_closure);
+   g_closure_add_marshal_guards (closure,
+-                                object, (GClosureNotify) g_object_ref,
+-                                object, (GClosureNotify) g_object_unref);
++                                object, (GClosureNotify) g_object_ref_cb,
++                                object, (GClosureNotify) g_object_unref_cb);
+ 
+   _g_datalist_id_update_atomic (&object->qdata,
+                                 quark_closure_array,
+diff --git a/gobject/gparam.c b/gobject/gparam.c
+index 547f575..87b0834 100644
+--- a/gobject/gparam.c
++++ b/gobject/gparam.c
+@@ -1433,8 +1433,24 @@ typedef struct
+   gint          (*values_cmp)           (GParamSpec   *pspec,
+ 					 const GValue *value1,
+ 					 const GValue *value2);
++  void          (*instance_init)        (GParamSpec   *pspec);
+ } ParamSpecClassInfo;
+ 
++/* GParamSpecTypeInfo.instance_init takes fewer arguments than a
++ * GInstanceInitFunc. It is kept in the class for param_spec_instance_init(). */
++#define PSPEC_INSTANCE_INIT(class) ((class)->dummy[0])
++
++static void
++param_spec_instance_init (GTypeInstance *instance,
++			  gpointer       g_class)
++{
++  /* instance->g_class is that of the type being initialized, g_class that of
++   * the final one. */
++  GParamSpecClass *class = (GParamSpecClass *) instance->g_class;
++
++  ((void (*) (GParamSpec *)) PSPEC_INSTANCE_INIT (class)) ((GParamSpec *) instance);
++}
++
+ static void
+ param_spec_generic_class_init (gpointer g_class,
+ 			       gpointer class_data)
+@@ -1449,6 +1465,7 @@ param_spec_generic_class_init (gpointer g_class,
+   if (info->value_validate)
+     class->value_validate = info->value_validate;	/* optional */
+   class->values_cmp = info->values_cmp;
++  PSPEC_INSTANCE_INIT (class) = (gpointer) info->instance_init;
+   g_free (class_data);
+ }
+ 
+@@ -1510,13 +1527,14 @@ g_param_type_register_static (const gchar              *name,
+ 
+   info.instance_size = pspec_info->instance_size;
+   info.n_preallocs = pspec_info->n_preallocs;
+-  info.instance_init = (GInstanceInitFunc) pspec_info->instance_init;
++  info.instance_init = pspec_info->instance_init ? param_spec_instance_init : NULL;
+   cinfo = g_new (ParamSpecClassInfo, 1);
+   cinfo->value_type = pspec_info->value_type;
+   cinfo->finalize = pspec_info->finalize;
+   cinfo->value_set_default = pspec_info->value_set_default ? pspec_info->value_set_default : default_value_set_default;
+   cinfo->value_validate = pspec_info->value_validate;
+   cinfo->values_cmp = pspec_info->values_cmp ? pspec_info->values_cmp : default_values_cmp;
++  cinfo->instance_init = pspec_info->instance_init;
+   info.class_data = cinfo;
+ 
+   return g_type_register_static (G_TYPE_PARAM, name, &info, 0);
+diff --git a/gobject/gsignal.c b/gobject/gsignal.c
+index 9aba8b2..8b72dd9 100644
+--- a/gobject/gsignal.c
++++ b/gobject/gsignal.c
+@@ -1510,7 +1510,7 @@ g_signal_new_class_handler (const gchar        *signal_name,
+   va_start (args, n_params);
+ 
+   signal_id = g_signal_new_valist (signal_name, itype, signal_flags,
+-                                   class_handler ? g_cclosure_new (class_handler, NULL, NULL) : NULL,
++                                   class_handler ? _g_cclosure_new_class_handler (class_handler) : NULL,
+                                    accumulator, accu_data, c_marshaller,
+                                    return_type, n_params, args);
+ 
+@@ -2048,7 +2048,7 @@ g_signal_override_class_handler (const gchar *signal_name,
+ 
+   if (signal_id)
+     g_signal_override_class_closure (signal_id, instance_type,
+-                                     g_cclosure_new (class_handler, NULL, NULL));
++                                     _g_cclosure_new_class_handler (class_handler));
+   else
+     g_critical ("%s: signal name '%s' is invalid for type id '%"G_GUINTPTR_FORMAT"'",
+                 G_STRLOC, signal_name, (guintptr) instance_type);
+diff --git a/gobject/gsourceclosure.c b/gobject/gsourceclosure.c
+index 13da5cf..59def57 100644
+--- a/gobject/gsourceclosure.c
++++ b/gobject/gsourceclosure.c
+@@ -220,8 +220,14 @@ closure_callback_get (gpointer     cb_data,
+   *data = cb_data;
+ }
+ 
++static void
++g_closure_ref_cb (GClosure *closure)
++{
++  g_closure_ref (closure);
++}
++
+ static GSourceCallbackFuncs closure_callback_funcs = {
+-  (void (*) (gpointer)) g_closure_ref,
++  (void (*) (gpointer)) g_closure_ref_cb,
+   (void (*) (gpointer)) g_closure_unref,
+   closure_callback_get
+ };
+diff --git a/gobject/gtype-private.h b/gobject/gtype-private.h
+index 53fb4af..06bec0d 100644
+--- a/gobject/gtype-private.h
++++ b/gobject/gtype-private.h
+@@ -86,6 +86,8 @@ void            _g_type_boxed_init      (GType          type,
+ gboolean    _g_closure_is_void (GClosure       *closure,
+ 				gpointer        instance);
+ gboolean    _g_closure_supports_invoke_va (GClosure       *closure);
++GClosure *  _g_cclosure_new_class_handler (GCallback class_handler);
++
+ void        _g_closure_set_va_marshal (GClosure       *closure,
+ 				       GVaClosureMarshal marshal);
+ void        _g_closure_invoke_va (GClosure       *closure,
+diff --git a/gobject/gtype.c b/gobject/gtype.c
+index 9d42a8e..340f450 100644
+--- a/gobject/gtype.c
++++ b/gobject/gtype.c
+@@ -2627,6 +2627,16 @@ g_type_register_dynamic (GType        parent_type,
+   return type;
+ }
+ 
++/* The interface init function of G_IMPLEMENT_INTERFACE() and
++ * G_IMPLEMENT_INTERFACE_DYNAMIC(): calls @iface_init, which takes no data. */
++void
++_g_type_interface_intern_init (gpointer g_iface,
++                               gpointer iface_init)
++{
++  if (iface_init)
++    ((void (*) (gpointer)) iface_init) (g_iface);
++}
++
+ /**
+  * g_type_add_interface_static:
+  * @instance_type: #GType value of an instantiatable type
+diff --git a/gobject/gtype.h b/gobject/gtype.h
+index f62760f..3ca7696 100644
+--- a/gobject/gtype.h
++++ b/gobject/gtype.h
+@@ -2114,7 +2114,7 @@ guint     g_type_get_type_registration_serial (void);
+  */
+ #define G_IMPLEMENT_INTERFACE(TYPE_IFACE, iface_init)       { \
+   const GInterfaceInfo g_implement_interface_info = { \
+-    (GInterfaceInitFunc)(void (*)(void)) iface_init, NULL, NULL \
++    _g_type_interface_intern_init, NULL, (gpointer)(void (*)(gpointer)) iface_init \
+   }; \
+   g_type_add_interface_static (g_define_type_id, TYPE_IFACE, &g_implement_interface_info); \
+ }
+@@ -2256,7 +2256,7 @@ guint     g_type_get_type_registration_serial (void);
+  */
+ #if GLIB_VERSION_MAX_ALLOWED >= GLIB_VERSION_2_38
+ #define _G_DEFINE_TYPE_EXTENDED_CLASS_INIT(TypeName, type_name) \
+-static void     type_name##_class_intern_init (gpointer klass) \
++static void     type_name##_class_intern_init (gpointer klass, gpointer class_data G_GNUC_UNUSED) \
+ { \
+   type_name##_parent_class = g_type_class_peek_parent (klass); \
+   if (TypeName##_private_offset != 0) \
+@@ -2266,13 +2266,24 @@ static void     type_name##_class_intern_init (gpointer klass) \
+ 
+ #else
+ #define _G_DEFINE_TYPE_EXTENDED_CLASS_INIT(TypeName, type_name) \
+-static void     type_name##_class_intern_init (gpointer klass) \
++static void     type_name##_class_intern_init (gpointer klass, gpointer class_data G_GNUC_UNUSED) \
+ { \
+   type_name##_parent_class = g_type_class_peek_parent (klass); \
+   type_name##_class_init ((TypeName##Class*) klass); \
+ }
+ #endif /* GLIB_VERSION_MAX_ALLOWED >= GLIB_VERSION_2_38 */
+ 
++/* The init functions that G_DEFINE_TYPE() and friends declare take fewer
++ * arguments than GObject passes. These have the exact types. */
++#define _G_DEFINE_INSTANCE_INIT(TypeName, type_name) \
++static void     type_name##_instance_intern_init (GTypeInstance *instance, gpointer klass G_GNUC_UNUSED) \
++{ \
++  type_name##_init ((TypeName *) instance); \
++}
++
++GOBJECT_AVAILABLE_IN_ALL
++void _g_type_interface_intern_init (gpointer g_iface, gpointer iface_init);
++
+ #if GLIB_VERSION_MAX_ALLOWED >= GLIB_VERSION_2_80
+ #define _g_type_once_init_type GType
+ #define _g_type_once_init_enter g_once_init_enter_pointer
+@@ -2293,6 +2304,7 @@ static gpointer type_name##_parent_class = NULL; \
+ static gint     TypeName##_private_offset; \
+ \
+ _G_DEFINE_TYPE_EXTENDED_CLASS_INIT(TypeName, type_name) \
++_G_DEFINE_INSTANCE_INIT(TypeName, type_name) \
+ \
+ G_GNUC_UNUSED \
+ static inline gpointer \
+@@ -2325,9 +2337,9 @@ type_name##_get_type_once (void) \
+         g_type_register_static_simple (TYPE_PARENT, \
+                                        g_intern_static_string (#TypeName), \
+                                        sizeof (TypeName##Class), \
+-                                       (GClassInitFunc)(void (*)(void)) type_name##_class_intern_init, \
++                                       type_name##_class_intern_init, \
+                                        sizeof (TypeName), \
+-                                       (GInstanceInitFunc)(void (*)(void)) type_name##_init, \
++                                       type_name##_instance_intern_init, \
+                                        (GTypeFlags) flags); \
+     { /* custom code follows */
+ #define _G_DEFINE_TYPE_EXTENDED_END()	\
+@@ -2348,6 +2360,10 @@ type_name##_get_type_once (void) \
+ #define _G_DEFINE_INTERFACE_EXTENDED_BEGIN(TypeName, type_name, TYPE_PREREQ) \
+ \
+ static void     type_name##_default_init        (TypeName##Interface *klass); \
++static void     type_name##_default_intern_init (gpointer klass, gpointer class_data G_GNUC_UNUSED) \
++{ \
++  type_name##_default_init ((TypeName##Interface *) klass); \
++} \
+ \
+ GType \
+ type_name##_get_type (void) \
+@@ -2359,7 +2375,7 @@ type_name##_get_type (void) \
+         g_type_register_static_simple (G_TYPE_INTERFACE, \
+                                        g_intern_static_string (#TypeName), \
+                                        sizeof (TypeName##Interface), \
+-                                       (GClassInitFunc)(void (*)(void)) type_name##_default_init, \
++                                       type_name##_default_intern_init, \
+                                        0, \
+                                        (GInstanceInitFunc)NULL, \
+                                        (GTypeFlags) 0); \
+diff --git a/gobject/gtypemodule.c b/gobject/gtypemodule.c
+index 576ecdc..680a4a9 100644
+--- a/gobject/gtypemodule.c
++++ b/gobject/gtypemodule.c
+@@ -123,7 +123,7 @@ g_type_module_finalize (GObject *object)
+ }
+ 
+ static void
+-g_type_module_class_init (GTypeModuleClass *class)
++g_type_module_class_init (GTypeModuleClass *class, gpointer unused)
+ {
+   GObjectClass *gobject_class = G_OBJECT_CLASS (class);
+ 
+@@ -134,7 +134,7 @@ g_type_module_class_init (GTypeModuleClass *class)
+ }
+ 
+ static void
+-g_type_module_iface_init (GTypePluginClass *iface)
++g_type_module_iface_init (GTypePluginClass *iface, gpointer unused)
+ {
+   iface->use_plugin = g_type_module_use_plugin;
+   iface->unuse_plugin = (void (*) (GTypePlugin *))g_type_module_unuse;
+diff --git a/gobject/gtypemodule.h b/gobject/gtypemodule.h
+index fba714b..2f461a6 100644
+--- a/gobject/gtypemodule.h
++++ b/gobject/gtypemodule.h
+@@ -181,6 +181,11 @@ static GType    type_name##_type_id = 0; \
+ static gint     TypeName##_private_offset; \
+ \
+ _G_DEFINE_TYPE_EXTENDED_CLASS_INIT(TypeName, type_name) \
++_G_DEFINE_INSTANCE_INIT(TypeName, type_name) \
++static void     type_name##_class_intern_finalize (gpointer klass, gpointer class_data G_GNUC_UNUSED) \
++{ \
++  type_name##_class_finalize ((TypeName##Class *) klass); \
++} \
+ \
+ G_GNUC_UNUSED \
+ static inline gpointer \
+@@ -202,12 +207,12 @@ type_name##_register_type (GTypeModule *type_module) \
+     sizeof (TypeName##Class), \
+     (GBaseInitFunc) NULL, \
+     (GBaseFinalizeFunc) NULL, \
+-    (GClassInitFunc)(void (*)(void)) type_name##_class_intern_init, \
+-    (GClassFinalizeFunc)(void (*)(void)) type_name##_class_finalize, \
++    type_name##_class_intern_init, \
++    type_name##_class_intern_finalize, \
+     NULL,   /* class_data */ \
+     sizeof (TypeName), \
+     0,      /* n_preallocs */ \
+-    (GInstanceInitFunc)(void (*)(void)) type_name##_init, \
++    type_name##_instance_intern_init, \
+     NULL    /* value_table */ \
+   }; \
+   type_name##_type_id = g_type_module_register_type (type_module, \
+@@ -237,7 +242,7 @@ type_name##_register_type (GTypeModule *type_module) \
+  */
+ #define G_IMPLEMENT_INTERFACE_DYNAMIC(TYPE_IFACE, iface_init)       { \
+   const GInterfaceInfo g_implement_interface_info = { \
+-    (GInterfaceInitFunc)(void (*)(void)) iface_init, NULL, NULL      \
++    _g_type_interface_intern_init, NULL, (gpointer)(void (*)(gpointer)) iface_init \
+   }; \
+   g_type_module_add_interface (type_module, g_define_type_id, TYPE_IFACE, &g_implement_interface_info); \
+ }
+diff --git a/meson.build b/meson.build
+index bb68398..89b467f 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1809,7 +1809,7 @@ g_sizet_compatibility = {
+ # Do separate checks for gcc/clang (and ignore other compilers for now), since
+ # we need to explicitly pass -Werror to the compilers.
+ # FIXME: https://github.com/mesonbuild/meson/issues/5399
+-if cc.get_id() == 'gcc' or cc.get_id() == 'clang'
++if cc.get_id() == 'gcc' or cc.get_id() == 'clang' or cc.get_id() == 'emscripten'
+   foreach type_name, size_compatibility : g_sizet_compatibility
+     g_sizet_compatibility += { type_name: size_compatibility and
+       cc.compiles(
+@@ -2736,7 +2736,7 @@ subdir('gthread')
+ subdir('gmodule')
+ subdir('gio')
+ subdir('girepository')
+-subdir('fuzzing')
++# fuzzing not built for the web
+ if get_option('tests')
+   subdir('tests')
+ endif

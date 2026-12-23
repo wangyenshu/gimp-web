@@ -1,0 +1,18 @@
+#!/bin/bash
+# emcc/em++ for a stack without threads: build systems insist on passing -pthread.
+# Helper executables of the libraries are never needed on the web, so linking
+# them is replaced by an empty file.  Configure-time probes are still linked.
+tool=$(basename "$0"); tool=${tool#gw-}
+a=(); out=; prev=; compile=
+for x in "$@"; do
+  [ "$x" = -c ] && compile=1
+  case "$x" in -msse*) a+=(-include gw-sse.h -flax-vector-conversions);; esac
+  [ "$prev" = -o ] && out=$x; prev=$x
+  case "$x" in -fPIC|-fPIE|-pthread|-sPTHREAD_POOL_SIZE*|-lpthread|-lrt|-Wl,--export-dynamic|-Wl,-export-dynamic|-rdynamic|-Wl,-z,*|-Wl,-Bsymbolic*|-Wl,--version-script*) ;; *) a+=("$x");; esac
+done
+if [ -z "$GW_LINK$compile" ]; then case "$out" in
+  *meson-private*|*tmp*|*output.*|*testfile*) ;;
+  *.js) echo "// not built" > "$out"; : > "${out%.js}.wasm"; exit 0;;
+  *.so|*.so.*|*.dll|*.module) echo "linked statically, see runtime/gwdl.c" > "$out"; exit 0;;   # modules: their objects get linked statically
+esac; fi
+exec "$tool" "${a[@]}"

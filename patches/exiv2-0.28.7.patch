@@ -1,0 +1,10 @@
+--- a/src/value.cpp
++++ b/src/value.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ // included header files
++#include <ctime>
+ #include "value.hpp"
+ 
+ #include "convert.hpp"

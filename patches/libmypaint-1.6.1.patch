@@ -1,0 +1,53 @@
+diff --git a/glib/mypaint-brush.c b/glib/mypaint-brush.c
+index d351c68..c12f9e7 100644
+--- a/glib/mypaint-brush.c
++++ b/glib/mypaint-brush.c
+@@ -3,6 +3,21 @@
+ 
+ #include <glib-object.h>
+ 
++/* mypaint_*_ref() return nothing, a boxed copy function has to */
++static gpointer
++brush_ref (gpointer brush)
++{
++    mypaint_brush_ref (brush);
++    return brush;
++}
++
++static gpointer
++surface_ref (gpointer surface)
++{
++    mypaint_surface_ref (surface);
++    return surface;
++}
++
+ GType
+ mypaint_brush_get_type (void)
+ {
+@@ -10,7 +25,7 @@ mypaint_brush_get_type (void)
+ 
+     if (!type) {
+         type = g_boxed_type_register_static("MyPaintBrush",
+-                                            (GBoxedCopyFunc) mypaint_brush_ref,
++                                            brush_ref,
+                                             (GBoxedFreeFunc) mypaint_brush_unref);
+     }
+ 
+@@ -24,7 +39,7 @@ mypaint_surface_get_type (void)
+ 
+     if (!type) {
+         type = g_boxed_type_register_static("MyPaintSurface",
+-                                            (GBoxedCopyFunc) mypaint_surface_ref,
++                                            surface_ref,
+                                             (GBoxedFreeFunc) mypaint_surface_unref);
+     }
+ 
+@@ -38,7 +53,7 @@ mypaint_fixed_tiled_surface_get_type (void)
+ 
+     if (!type) {
+         type = g_boxed_type_register_static("MyPaintFixedTiledSurface",
+-                                            (GBoxedCopyFunc) mypaint_surface_ref,
++                                            surface_ref,
+                                             (GBoxedFreeFunc) mypaint_surface_unref);
+     }
+ 

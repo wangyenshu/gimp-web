@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>GIMP dev</title><style>html,body{margin:0;height:100%}#s{position:relative;height:100%;background:#2a2e33;overflow:hidden;outline:0;touch-action:none}.gw-win{position:absolute;left:0;top:0}.gw-win[hidden]{display:none}</style>
+<div id=s></div><script src=gw-display.js></script><script>
+(async()=>{ const d=new GWeb.Display(document.getElementById('s'));
+const image=await GWeb.openImage(await (await fetch('system.img')).blob());
+const gimp=await WebAssembly.compileStreaming(fetch('gimp.wasm')); const q=new URLSearchParams(location.search); if(q.get('gdebug')) GWeb.gimpEnv.G_DEBUG=q.get('gdebug');
+window.T0=performance.now(); window.k=new GWeb.Kernel(d,{image,env:GWeb.gimpEnv,programs:()=>({js:'gimp.js',module:gimp})});
+const a=q.get('args')||'--verbose'; k.run(['/usr/bin/gimp',...(a[0]==='['?JSON.parse(a):a.split(' ').filter(Boolean))]); window.ready=1; })();
+</script>

@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%}#s{position:relative;height:100%;background:#456;overflow:hidden;outline:0;touch-action:none}.gw-win{position:absolute;left:0;top:0}.gw-win[hidden]{display:none}</style>
+<div id=s></div><script src=gw-display.js></script><script>
+(async()=>{ const d=new GWeb.Display(document.getElementById('s'));
+const image=await GWeb.openImage(await (await fetch('root.img')).blob());
+const module=await WebAssembly.compileStreaming(fetch('app.wasm'));
+window.k=new GWeb.Kernel(d,{image,env:{HOME:'/home/user',FONTCONFIG_PATH:"/etc/fonts",XDG_DATA_DIRS:'/usr/share',GDK_BACKEND:'broadway'},programs:()=>({js:'app.js',module})});
+k.run(['/usr/bin/app']); })();
+</script>
