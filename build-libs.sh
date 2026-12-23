@@ -42,7 +42,10 @@ b_babl(){ mes babl-0.1.128 -Dwith-docs=false -Denable-gir=false -Denable-vapi=fa
 b_gegl(){ mes gegl-0.4.72 --wrap-mode=nodownload -Ddocs=false -Dgtk-doc=false -Dgi-docgen=disabled -Dworkshop=false -Dintrospection=false -Dvapigen=disabled -Doperation-test=false $(for o in graphviz jasper lensfun libav libraw libspiro libv4l libv4l2 lua mrg maxflow openexr openmp poppler pygobject sdl1 sdl2 sdl3 umfpack; do echo -D$o=disabled; done) -Dgexiv2=enabled -Dlibrsvg=enabled; }
 b_appstream(){ emcc $CFLAGS $(pkg-config --cflags gio-2.0 | sed s/-pthread//g) -I$PORT/shims/appstream -c $PORT/shims/appstream/appstream.c -o $BLD/appstream.o && emar rcs $PREFIX/lib/libappstream.a $BLD/appstream.o && cp $PORT/shims/appstream/appstream.h $PREFIX/include/ && pc appstream 1.0.4 -lappstream; }
 b_resolv(){ emcc $CFLAGS -c $PORT/shims/resolv_stub.c -o $BLD/resolv_stub.o && emar rcs $PREFIX/lib/libresolv.a $BLD/resolv_stub.o; }
-b_gimp(){ $PORT/conf-gimp.sh && ( unset PKG_CONFIG_LIBDIR; ninja -C $BLD/gimp-3.2.8 -j$J
+b_gimp(){ $PORT/conf-gimp.sh && (
+  # a build tool needs this locale to look up the names of the languages
+  mkdir -p $BLD/locale; localedef -i en_US -f UTF-8 $BLD/locale/en_US.UTF-8; export LOCPATH=$BLD/locale
+  unset PKG_CONFIG_LIBDIR; ninja -C $BLD/gimp-3.2.8 -j$J
   # upstream renders its splash by running the GIMP it has just built; here that was done once, see tools/render-splash.mjs
   cp $PORT/assets/gimp-splash.png $BLD/gimp-3.2.8/gimp-data/images/gimp-splash.png
   meson install -C $BLD/gimp-3.2.8 --no-rebuild >/dev/null ); }
