@@ -1,5 +1,5 @@
 git curl ca-certificates xz-utils bzip2 patch file make gcc g++ libc6-dev
 python3 python3-pip python3-pil ninja-build cmake pkg-config gettext gperf bison flex
 xsltproc libglib2.0-dev libglib2.0-dev-bin libgdk-pixbuf-2.0-dev
-libgdk-pixbuf2.0-bin librsvg2-bin libgexiv2-dev shared-mime-info iso-codes
-autotools-dev fonts-cantarell fonts-dejavu-core fonts-liberation
+libgdk-pixbuf2.0-bin librsvg2-bin librsvg2-dev libgexiv2-dev shared-mime-info iso-codes
+autotools-dev locales fonts-cantarell fonts-dejavu-core fonts-liberation
