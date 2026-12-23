@@ -11,12 +11,6 @@ need server-side code or special HTTP headers.
 
 The browser must support WebAssembly JavaScript Promise Integration (JSPI):
 
-| Browser | Minimum version | Tested |
-|---|---|---|
-| Chrome, Edge | 137 | Chrome only |
-| Firefox | 153 | No |
-| Safari | 27 | No |
-
 ## Building
 
 ### Requirements
