@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GIMP</title>
+<meta name="claude:search" content="The GIMP 3.2.8 image editor compiled to WebAssembly and running entirely in the browser, with its real GTK interface: toolbox, layers, brushes, filters and plug-ins. Open, paint, edit and export PNG, JPEG, WebP, TIFF, PSD and XCF files. An unofficial port of the free photo editor.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:dark;--bg:#2a2e33;--panel:#1d2125;--ink:#eef1f3;--dim:#aab4bb;--accent:#f0ab35}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+#screen{position:fixed;left:0;top:0;transform-origin:0 0;background:var(--bg);overflow:hidden;outline:0;touch-action:none;user-select:none}
+.gw-win{position:absolute;left:0;top:0;pointer-events:none}.gw-win[hidden]{display:none}
+#bar{position:fixed;top:0;right:6px;height:25px;display:flex;gap:2px;align-items:center;z-index:10}
+#bar[hidden]{display:none}#bar.under{visibility:hidden}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:5px;cursor:pointer}
+#bar button{font-size:13px;line-height:1;padding:4px 10px;color:#e9ebed}
+#bar button:hover{background:#ffffff1f}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#files{position:fixed;top:29px;right:8px;width:min(340px,calc(100vw - 16px));max-height:70vh;overflow:auto;background:var(--panel);border:1px solid #0008;border-radius:9px;padding:14px;z-index:11;box-shadow:0 12px 40px #000a}
+#files[hidden]{display:none}#files p{margin:0 0 10px;color:var(--dim);font-size:13px}
+#files ul{list-style:none;margin:0 0 10px;padding:0}
+#files li{display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid #ffffff14}
+#files li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#files li small{color:var(--dim)}
+.act{background:#ffffff17;padding:5px 11px;font-size:13px}.act:hover{background:#ffffff2b}
+#toast{position:fixed;left:50%;bottom:34px;transform:translateX(-50%);display:flex;gap:12px;align-items:center;background:var(--panel);border-radius:9px;padding:10px 14px;z-index:12;box-shadow:0 8px 30px #000a;max-width:calc(100vw - 24px)}
+#toast[hidden]{display:none}#toast span{overflow-wrap:anywhere}#toast a{color:var(--accent)}
+#boot{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:20;padding:16px;overflow:auto}
+#boot[hidden]{display:none}
+#card{width:min(560px,100%);background:var(--panel);border-radius:12px;overflow:hidden;box-shadow:0 20px 60px #0009}
+#card img{display:block;width:100%;height:auto}
+#card div{padding:16px 22px 20px}
+#msg{margin:0 0 10px;min-height:1.5em}
+progress{width:100%;height:8px;accent-color:var(--accent);display:block}progress[hidden]{display:none}
+#note{color:var(--dim);font-size:13px;margin:12px 0 0}#note a{color:inherit}
+#again{margin-top:12px}
+#drop{position:fixed;inset:10px;border:3px dashed var(--accent);border-radius:14px;background:#0008;display:grid;place-items:center;font-size:22px;z-index:15;pointer-events:none}
+#drop[hidden]{display:none}
+#show{position:fixed;inset:0;z-index:16;background:#000c;display:grid;place-content:center;justify-items:center;gap:12px;padding:20px}#show[hidden]{display:none}#show img{max-width:92vw;max-height:80vh}#show p{margin:0}
+</style>
+</head>
+<body>
+<div id="screen" aria-label="GIMP"></div>
+<div id="bar" hidden><button id="open" title="Open an image from your computer">Open from computer</button><button id="mine" title="Files saved or exported in GIMP">My files</button></div>
+<div id="files" hidden></div>
+<div id="toast" role="status" hidden></div>
+<div id="show" hidden></div>
+<div id="drop" hidden>Drop to open in GIMP</div>
+<div id="boot"><div id="card"><img src="splash.jpg" alt="" width="1120" height="760"><div>
+<p id="msg">Starting…</p><progress id="prog" max="1" value="0"></progress>
+<p id="note">Everything runs in this tab. Your images are not uploaded anywhere. Unofficial build of <a href="https://www.gimp.org/" target="_blank" rel="noopener">GIMP</a> 3.2.8, free software under the GPL.</p>
+<button id="again" class="act" hidden>Start again</button>
+</div></div></div>
+<input id="pick" type="file" multiple hidden>
+<script src="gw-display.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
